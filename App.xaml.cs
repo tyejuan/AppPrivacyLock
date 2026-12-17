@@ -23,6 +23,31 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // 0. Windows NT Service (SYSTEM / Session 0) mode
+        if (e.Args.Length >= 1 &&
+            string.Equals(e.Args[0], SystemGuardianService.ServiceArg, StringComparison.OrdinalIgnoreCase))
+        {
+            int svcCode = SystemGuardianService.RunAsWindowsService();
+            Environment.Exit(svcCode);
+            return;
+        }
+
+        // 0.5 Elevated one-shot helper args for installing/uninstalling SYSTEM Guardian Service
+        if (e.Args.Length >= 1 &&
+            string.Equals(e.Args[0], GuardianServiceManager.InstallServiceArg, StringComparison.OrdinalIgnoreCase))
+        {
+            bool ok = GuardianServiceManager.InstallAndStart(out _);
+            Environment.Exit(ok ? 0 : 1);
+            return;
+        }
+        if (e.Args.Length >= 1 &&
+            string.Equals(e.Args[0], GuardianServiceManager.UninstallServiceArg, StringComparison.OrdinalIgnoreCase))
+        {
+            bool ok = GuardianServiceManager.StopAndUninstall(out _);
+            Environment.Exit(ok ? 0 : 1);
+            return;
+        }
+
         // 1. Watchdog child process mode (no UI, no single-instance mutex)
         if (e.Args.Length >= 3 &&
             string.Equals(e.Args[0], WatchdogService.WatchdogArg, StringComparison.OrdinalIgnoreCase) &&
@@ -91,7 +116,14 @@ public partial class App : System.Windows.Application
         _auditLogService = new AuditLogService(_configService.ConfigDirectory);
         var helloService = new WindowsHelloService();
 
-        if (_configService.WasRecoveredFromRegistryBackup)
+        if (_configService.WasRecoveredFromSystemServiceBackup)
+        {
+            _auditLogService.Record(
+                AuditLevel.Alert,
+                "三级配置自恢复",
+                "检测到本地配置目录与用户注册表均被清空，已自动从 SYSTEM 服务托管的 ProgramData 加密备份恢复密码与受保护列表！");
+        }
+        else if (_configService.WasRecoveredFromRegistryBackup)
         {
             _auditLogService.Record(
                 AuditLevel.Alert,
@@ -208,13 +240,26 @@ public partial class App : System.Windows.Application
             _mainWindow.Show();
         }
 
+        bool systemServiceActive = GuardianIpc.IsServiceAlive();
+        if (systemServiceActive)
+        {
+            _ = Task.Run(() =>
+            {
+                if (_configService.Config.ProtectionEnabled)
+                    GuardianIpc.NotifyResumeGuard();
+                else
+                    GuardianIpc.NotifyPauseGuard();
+            });
+        }
+
         if (_configService.Config.EnableSelfProtection)
         {
             if (_configService.Config.EnableProcessDaclHardening)
             {
                 ProcessProtectionService.EnableDaclProtection(out _);
             }
-            if (_configService.Config.EnableWatchdogGuard)
+            // When SYSTEM Guardian Service is running, skip redundant user-mode watchdog child process
+            if (_configService.Config.EnableWatchdogGuard && !systemServiceActive)
             {
                 _watchdogService.SetEnabled(true, _configService.Config.EnableProcessDaclHardening);
             }

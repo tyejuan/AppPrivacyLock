@@ -27,6 +27,7 @@ public class ConfigService : IDisposable
 
     public AppConfig Config { get; private set; }
     public bool WasRecoveredFromRegistryBackup { get; private set; }
+    public bool WasRecoveredFromSystemServiceBackup { get; private set; }
     public bool WasMigratedFromPlaintext { get; private set; }
     public string ConfigDirectory => _configDirectory;
     public string ConfigFilePath => _encryptedConfigPath;
@@ -60,7 +61,28 @@ public class ConfigService : IDisposable
             }
         }
 
-        // 3. One-time migration from legacy plaintext config.json (v0.1/v0.2)
+        // 3. Tier-3 Auto-Recovery: SYSTEM Guardian Service backup in C:\ProgramData\AppPrivacyLock\
+        if (loaded == null)
+        {
+            byte[]? svcBackup = GuardianIpc.TryFetchEncryptedBackup();
+            if (svcBackup != null && svcBackup.Length > 0)
+            {
+                try
+                {
+                    loaded = DecryptConfigBlob(svcBackup);
+                    if (loaded != null)
+                    {
+                        WasRecoveredFromSystemServiceBackup = true;
+                    }
+                }
+                catch
+                {
+                    // Ignore corrupted backup
+                }
+            }
+        }
+
+        // 4. One-time migration from legacy plaintext config.json (v0.1/v0.2)
         if (loaded == null && File.Exists(_legacyPlainConfigPath))
         {
             loaded = TryLoadLegacyPlaintext();
@@ -84,7 +106,7 @@ public class ConfigService : IDisposable
         AcquireRuntimeFileLock();
 
         // Always sync encrypted file + registry backup (and clean up legacy plaintext file if migrated)
-        if (WasRecoveredFromRegistryBackup || WasMigratedFromPlaintext || !HasRegistryBackup())
+        if (WasRecoveredFromRegistryBackup || WasRecoveredFromSystemServiceBackup || WasMigratedFromPlaintext || !HasRegistryBackup())
         {
             Save();
         }
@@ -229,6 +251,10 @@ public class ConfigService : IDisposable
             {
                 // Keep app functional even if registry write is restricted
             }
+
+            // 3. Asynchronously mirror encrypted blob to SYSTEM Guardian Service (C:\ProgramData) if running
+            byte[] copyForService = encryptedBytes;
+            _ = Task.Run(() => GuardianIpc.SyncEncryptedBackup(copyForService));
         }
     }
 

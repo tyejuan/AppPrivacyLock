@@ -690,7 +690,57 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Card 2: Advanced Anti-Tamper & Elevation -->
+                    <!-- Card 2: SYSTEM Guardian Service (Session 0) -->
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="SYSTEM 系统守护服务" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                    <Border Background="{StaticResource AccentSoftBg}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="免驱动签名 / 推荐" FontSize="10.5" Foreground="#93C5FD"/>
+                                    </Border>
+                                </StackPanel>
+                                <Border x:Name="SystemServiceBadge" Grid.Column="1" CornerRadius="10" Background="{StaticResource BgSurfaceElevated}" Padding="10,4">
+                                    <TextBlock x:Name="SystemServiceStatusText" Text="检测中..." FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}"/>
+                                </Border>
+                            </Grid>
+
+                            <TextBlock Text="以 NT AUTHORITY\SYSTEM 权限在系统后台守护：普通用户无法强杀服务、开机登录自动拉起、支持跨会话恢复，并在 ProgramData 托管第三份加密备份（0 蓝屏、低杀软误报）。"
+                                       FontSize="12"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       TextWrapping="Wrap"
+                                       LineHeight="18"
+                                       Margin="0,0,0,14"/>
+
+                            <StackPanel Orientation="Horizontal">
+                                <Button x:Name="InstallSystemServiceButton"
+                                        Style="{StaticResource PrimaryButton}"
+                                        Click="InstallSystemServiceButton_Click"
+                                        Padding="14,8"
+                                        Margin="0,0,10,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="{StaticResource IconShieldCheck}" Stroke="White" StrokeThickness="1.7" Width="15" Height="15" Stretch="Uniform" Margin="0,0,7,0"/>
+                                        <TextBlock x:Name="InstallSystemServiceLabel" Text="安装并启动 SYSTEM 服务"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <Button x:Name="UninstallSystemServiceButton"
+                                        Style="{StaticResource SecondaryButton}"
+                                        Foreground="{StaticResource DangerFg}"
+                                        Click="UninstallSystemServiceButton_Click"
+                                        Padding="14,8"
+                                        Visibility="Collapsed">
+                                    <TextBlock Text="停止并卸载服务"/>
+                                </Button>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Card 3: Advanced Anti-Tamper & Elevation -->
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <Grid Margin="0,0,0,14">
@@ -894,7 +944,7 @@
                                Foreground="{StaticResource TextSecondary}"
                                TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Column="1"
-                               Text="AppPrivacyLock v1.0"
+                               Text="AppPrivacyLock v1.1"
                                FontSize="11"
                                Foreground="{StaticResource TextMuted}"
                                Margin="12,0,0,0"/>

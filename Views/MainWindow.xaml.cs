@@ -143,8 +143,13 @@ public partial class MainWindow : Window
             : new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
 
         await SyncAutoStartPathAsync();
+        await RefreshSystemServiceStatusAsync();
 
-        if (_configService.WasRecoveredFromRegistryBackup)
+        if (_configService.WasRecoveredFromSystemServiceBackup)
+        {
+            LogStatusText.Text = "告警：检测到本地配置与注册表曾被清空，已自动从 SYSTEM 服务托管的 ProgramData 备份恢复（详情见安全日志）";
+        }
+        else if (_configService.WasRecoveredFromRegistryBackup)
         {
             LogStatusText.Text = "告警：检测到本地配置目录曾被异常删除，已自动从注册表备份恢复密码和保护列表（详情见安全日志）";
         }
@@ -169,6 +174,116 @@ public partial class MainWindow : Window
         {
             _auditLogService.Record(AuditLevel.Info, "开机自启", syncMsg);
             LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {syncMsg}";
+        }
+    }
+
+    private async Task RefreshSystemServiceStatusAsync()
+    {
+        var state = await Task.Run(GuardianServiceManager.GetStatus);
+        switch (state)
+        {
+            case GuardianServiceState.Running:
+                SystemServiceStatusText.Text = "运行中（SYSTEM 守护）";
+                SystemServiceStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
+                SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(12, 41, 32));
+                InstallSystemServiceLabel.Text = "重新安装 / 刷新路径";
+                UninstallSystemServiceButton.Visibility = Visibility.Visible;
+                break;
+
+            case GuardianServiceState.Stopped:
+                SystemServiceStatusText.Text = "已安装（未启动）";
+                SystemServiceStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+                SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 29, 11));
+                InstallSystemServiceLabel.Text = "启动 / 重装 SYSTEM 服务";
+                UninstallSystemServiceButton.Visibility = Visibility.Visible;
+                break;
+
+            default:
+                SystemServiceStatusText.Text = "未安装";
+                SystemServiceStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184));
+                SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(27, 36, 52));
+                InstallSystemServiceLabel.Text = "安装并启动 SYSTEM 服务";
+                UninstallSystemServiceButton.Visibility = Visibility.Collapsed;
+                break;
+        }
+    }
+
+    private async void InstallSystemServiceButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_configService.HasPassword())
+        {
+            System.Windows.MessageBox.Show(
+                this,
+                "安装 SYSTEM 守护服务前，请先设置独立解锁密码（并保存好应急恢复密钥）。",
+                "安全提示",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        InstallSystemServiceButton.IsEnabled = false;
+        try
+        {
+            var (ok, msg) = await Task.Run(() =>
+            {
+                bool success = GuardianServiceManager.InstallAndStart(out string m);
+                return (success, m);
+            });
+
+            if (ok)
+            {
+                // Service takes over supervision -> stop redundant user-mode watchdog and sync backup immediately
+                _watchdogService.StopWatchdogAuthorized();
+                await Task.Run(() => GuardianIpc.NotifyResumeGuard());
+                _configService.Save();
+
+                _auditLogService.Record(AuditLevel.Info, "SYSTEM服务", msg);
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            }
+            else
+            {
+                System.Windows.MessageBox.Show(this, msg, "SYSTEM 守护服务", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        finally
+        {
+            InstallSystemServiceButton.IsEnabled = true;
+            await RefreshSystemServiceStatusAsync();
+        }
+    }
+
+    private async void UninstallSystemServiceButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await PromptIdentityVerificationAsync("卸载 SYSTEM 守护服务", "停止并卸载 SYSTEM 后台守护服务需要验证身份"))
+            return;
+
+        UninstallSystemServiceButton.IsEnabled = false;
+        try
+        {
+            var (ok, msg) = await Task.Run(() =>
+            {
+                bool success = GuardianServiceManager.StopAndUninstall(out string m);
+                return (success, m);
+            });
+
+            if (ok)
+            {
+                if (_configService.Config.EnableSelfProtection && _configService.Config.EnableWatchdogGuard)
+                {
+                    _watchdogService.SetEnabled(true, _configService.Config.EnableProcessDaclHardening);
+                }
+                _auditLogService.Record(AuditLevel.Warn, "SYSTEM服务", msg);
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            }
+            else
+            {
+                System.Windows.MessageBox.Show(this, msg, "SYSTEM 守护服务", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        finally
+        {
+            UninstallSystemServiceButton.IsEnabled = true;
+            await RefreshSystemServiceStatusAsync();
         }
     }
 
@@ -501,6 +616,7 @@ public partial class MainWindow : Window
 
     private void ForceShutdownAuthorized()
     {
+        GuardianIpc.NotifyAuthorizedExit(graceSeconds: 0);
         _watchdogService.StopWatchdogAuthorized();
         ProcessProtectionService.DisableDaclProtection();
         _forceExit = true;
@@ -719,10 +835,16 @@ public partial class MainWindow : Window
 
         _configService.Config.ProtectionEnabled = !_configService.Config.ProtectionEnabled;
         _configService.Save();
+        bool nowEnabled = _configService.Config.ProtectionEnabled;
+        _ = Task.Run(() =>
+        {
+            if (nowEnabled) GuardianIpc.NotifyResumeGuard();
+            else GuardianIpc.NotifyPauseGuard();
+        });
         _auditLogService.Record(
             AuditLevel.Info,
             "保护状态",
-            _configService.Config.ProtectionEnabled ? "已恢复全局隐私保护" : "已暂停全局隐私保护");
+            nowEnabled ? "已恢复全局隐私保护" : "已暂停全局隐私保护");
         _guardService.RefreshProtectionMode();
         RefreshUIState();
     }
@@ -939,10 +1061,11 @@ public partial class MainWindow : Window
             {
                 ProcessProtectionService.EnableDaclProtection(out _);
             }
-            if (_configService.Config.EnableWatchdogGuard)
+            if (_configService.Config.EnableWatchdogGuard && !GuardianIpc.IsServiceAlive())
             {
                 _watchdogService.SetEnabled(true, _configService.Config.EnableProcessDaclHardening);
             }
+            _ = Task.Run(GuardianIpc.NotifyResumeGuard);
 
             UpdateSelfProtectSubControls();
             _auditLogService.Record(AuditLevel.Info, "自我保护", "已开启软件自我保护（操作全链路鉴权 + 看门狗）");
@@ -963,6 +1086,7 @@ public partial class MainWindow : Window
 
             _watchdogService.StopWatchdogAuthorized();
             ProcessProtectionService.DisableDaclProtection();
+            _ = Task.Run(GuardianIpc.NotifyPauseGuard);
 
             UpdateSelfProtectSubControls();
             _auditLogService.Record(AuditLevel.Warn, "自我保护", "已通过身份验证关闭软件自我保护");
@@ -1118,8 +1242,10 @@ public partial class MainWindow : Window
 
         try
         {
+            GuardianIpc.NotifyAuthorizedExit(graceSeconds: 15);
             _watchdogService.StopWatchdogAuthorized();
             ProcessProtectionService.DisableDaclProtection();
+            _ = Task.Run(GuardianIpc.NotifyPauseGuard);
 
             string token = _configService.CreateOneTimeRestartToken();
             Process.Start(new ProcessStartInfo
