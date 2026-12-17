@@ -131,6 +131,15 @@ public partial class MainWindow : Window
         ForceShutdownAuthorized();
     }
 
+    public void HandleAuthorizedUninstallShutdown()
+    {
+        if (_forceExit)
+            return;
+
+        _auditLogService.Record(AuditLevel.Warn, "卸载退出", "卸载向导已通过身份验证，主程序和平退出以配合卸载");
+        ForceShutdownAuthorized();
+    }
+
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         _isInitializing = false;
@@ -187,6 +196,14 @@ public partial class MainWindow : Window
                 SystemServiceStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
                 SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(12, 41, 32));
                 InstallSystemServiceLabel.Text = "重新安装 / 刷新路径";
+                UninstallSystemServiceButton.Visibility = Visibility.Visible;
+                break;
+
+            case GuardianServiceState.RunningDifferentPath:
+                SystemServiceStatusText.Text = "运行中（指向旧目录）";
+                SystemServiceStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+                SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 29, 11));
+                InstallSystemServiceLabel.Text = "刷新服务指向当前路径";
                 UninstallSystemServiceButton.Visibility = Visibility.Visible;
                 break;
 

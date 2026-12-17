@@ -18,10 +18,12 @@ public class ConfigService : IDisposable
     };
 
     private readonly object _syncLock = new();
+    private readonly bool _readOnlyMode;
     private readonly string _configDirectory;
     private readonly string _encryptedConfigPath;
     private readonly string _legacyPlainConfigPath;
     private readonly string _elevateTokenPath;
+    private readonly string _uninstallTokenPath;
     private FileStream? _lockedConfigStream;
     private bool _disposed;
 
@@ -32,14 +34,16 @@ public class ConfigService : IDisposable
     public string ConfigDirectory => _configDirectory;
     public string ConfigFilePath => _encryptedConfigPath;
 
-    public ConfigService()
+    public ConfigService(bool readOnlyMode = false)
     {
+        _readOnlyMode = readOnlyMode;
         _configDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "AppPrivacyLock");
         _encryptedConfigPath = Path.Combine(_configDirectory, "config.dat");
         _legacyPlainConfigPath = Path.Combine(_configDirectory, "config.json");
         _elevateTokenPath = Path.Combine(_configDirectory, ".elevate_token");
+        _uninstallTokenPath = Path.Combine(_configDirectory, ".uninstall_token");
 
         Config = LoadAndProtect();
     }
@@ -101,19 +105,22 @@ public class ConfigService : IDisposable
 
         Config = result;
 
-        // Open config.dat with FileShare.Read (NO Write, NO Delete) so external deletion/renaming of
-        // config.dat and its parent directory is blocked while AppPrivacyLock is running.
-        AcquireRuntimeFileLock();
-
-        // Always sync encrypted file + registry backup (and clean up legacy plaintext file if migrated)
-        if (WasRecoveredFromRegistryBackup || WasRecoveredFromSystemServiceBackup || WasMigratedFromPlaintext || !HasRegistryBackup())
+        if (!_readOnlyMode)
         {
-            Save();
-        }
+            // Open config.dat with FileShare.Read (NO Write, NO Delete) so external deletion/renaming of
+            // config.dat and its parent directory is blocked while AppPrivacyLock is running.
+            AcquireRuntimeFileLock();
 
-        if (WasMigratedFromPlaintext)
-        {
-            try { File.Delete(_legacyPlainConfigPath); } catch { }
+            // Always sync encrypted file + registry backup (and clean up legacy plaintext file if migrated)
+            if (WasRecoveredFromRegistryBackup || WasRecoveredFromSystemServiceBackup || WasMigratedFromPlaintext || !HasRegistryBackup())
+            {
+                Save();
+            }
+
+            if (WasMigratedFromPlaintext)
+            {
+                try { File.Delete(_legacyPlainConfigPath); } catch { }
+            }
         }
 
         return result;
@@ -144,8 +151,20 @@ public class ConfigService : IDisposable
             if (!File.Exists(_encryptedConfigPath))
                 return null;
 
-            byte[] encrypted = File.ReadAllBytes(_encryptedConfigPath);
-            if (encrypted.Length == 0)
+            // Use FileShare.ReadWrite so --verify-uninstall can read config.dat even while main tray app holds write lock
+            using var fs = new FileStream(_encryptedConfigPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (fs.Length == 0)
+                return null;
+
+            byte[] encrypted = new byte[fs.Length];
+            int offset = 0;
+            while (offset < encrypted.Length)
+            {
+                int read = fs.Read(encrypted, offset, encrypted.Length - offset);
+                if (read <= 0) break;
+                offset += read;
+            }
+            if (offset == 0)
                 return null;
 
             return DecryptConfigBlob(encrypted);
@@ -208,6 +227,9 @@ public class ConfigService : IDisposable
 
     public void Save()
     {
+        if (_readOnlyMode)
+            return;
+
         lock (_syncLock)
         {
             Directory.CreateDirectory(_configDirectory);
@@ -446,6 +468,44 @@ public class ConfigService : IDisposable
             return CryptographicOperations.FixedTimeEquals(
                 Encoding.UTF8.GetBytes(parts[0]),
                 Encoding.UTF8.GetBytes(providedToken.Trim()));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 签发一次性卸载授权令牌（45 秒有效，DPAPI 加密），用于通知运行中的主进程和平退出。
+    /// </summary>
+    public void CreateOneTimeUninstallToken()
+    {
+        Directory.CreateDirectory(_configDirectory);
+        string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        long expireUtcTicks = DateTime.UtcNow.AddSeconds(45).Ticks;
+        byte[] encrypted = DpapiCrypto.Protect(Encoding.UTF8.GetBytes($"UNINSTALL|{nonce}|{expireUtcTicks}"));
+        File.WriteAllBytes(_uninstallTokenPath, encrypted);
+    }
+
+    /// <summary>
+    /// 校验并销毁一次性卸载授权令牌。
+    /// </summary>
+    public bool ConsumeOneTimeUninstallToken()
+    {
+        if (!File.Exists(_uninstallTokenPath))
+            return false;
+
+        try
+        {
+            byte[] encrypted = File.ReadAllBytes(_uninstallTokenPath);
+            File.Delete(_uninstallTokenPath);
+
+            string content = Encoding.UTF8.GetString(DpapiCrypto.Unprotect(encrypted)).Trim();
+            string[] parts = content.Split('|');
+            if (parts.Length != 3 || parts[0] != "UNINSTALL")
+                return false;
+
+            return long.TryParse(parts[2], out long expireTicks) && DateTime.UtcNow.Ticks <= expireTicks;
         }
         catch
         {

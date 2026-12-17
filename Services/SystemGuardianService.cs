@@ -148,6 +148,9 @@ public static class SystemGuardianService
 
     private static void RunDesktopGuardianLoop(CancellationToken token)
     {
+        // Brief initial grace period after service start so interactive installer launch finishes cleanly first
+        DateTime initialGraceUntilUtc = DateTime.UtcNow.AddSeconds(4);
+
         while (!token.IsCancellationRequested)
         {
             try
@@ -155,6 +158,9 @@ public static class SystemGuardianService
                 Thread.Sleep(900);
                 if (token.IsCancellationRequested)
                     break;
+
+                if (DateTime.UtcNow < initialGraceUntilUtc)
+                    continue;
 
                 uint activeSession = ServiceNative.WTSGetActiveConsoleSessionId();
                 if (activeSession == 0 || activeSession == 0xFFFFFFFF)

@@ -2,7 +2,7 @@
 ; Build via: iscc /DAppVersion=1.1.1 /DSourceExe="..\publish-scd\AppPrivacyLock.exe" installer\AppPrivacyLock.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.1.1"
+  #define AppVersion "1.1.2"
 #endif
 
 #ifndef SourceExe
@@ -65,6 +65,24 @@ Filename: "{app}\AppPrivacyLock.exe"; Parameters: "--uninstall-service"; RunOnce
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""AppPrivacyLock_AutoStart"" /F"; RunOnceId: "RemoveAutoStartTask"; Flags: runhidden waituntilterminated
 
 [Code]
+function InitializeUninstall(): Boolean;
+var
+  ExePath: String;
+  ResultCode: Integer;
+begin
+  Result := True;
+  ExePath := ExpandConstant('{app}\AppPrivacyLock.exe');
+  if FileExists(ExePath) then
+  begin
+    if not Exec(ExePath, '--verify-uninstall', '', SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    begin
+      MsgBox('身份验证未通过或已取消，卸载已中止。' + #13#10 + 'Authentication failed or cancelled. Uninstall aborted.', mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;

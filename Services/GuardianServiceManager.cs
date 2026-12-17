@@ -7,11 +7,12 @@ public enum GuardianServiceState
 {
     NotInstalled = 0,
     Stopped = 1,
-    Running = 2
+    Running = 2,
+    RunningDifferentPath = 3
 }
 
 /// <summary>
-/// 管理 AppPrivacyLockSvc (SYSTEM 守护服务) 的状态查询、安装、启动与卸载。
+/// 管理 AppPrivacyLockSvc (SYSTEM 守护服务) 的状态查询、安装、路径校验与卸载。
 /// </summary>
 public static class GuardianServiceManager
 {
@@ -28,7 +29,17 @@ public static class GuardianServiceManager
             return GuardianServiceState.NotInstalled;
 
         if (stdout.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+        {
+            // Running, but IPC didn't recognize our binary path -> service points to a different/older directory
+            string? currentExe = Environment.ProcessPath;
+            var (qcCode, qcOut, _) = RunSc($"qc \"{SystemGuardianService.ServiceName}\"");
+            if (qcCode == 0 && !string.IsNullOrWhiteSpace(currentExe) &&
+                !qcOut.Contains(currentExe, StringComparison.OrdinalIgnoreCase))
+            {
+                return GuardianServiceState.RunningDifferentPath;
+            }
             return GuardianServiceState.Running;
+        }
 
         return GuardianServiceState.Stopped;
     }
@@ -47,27 +58,41 @@ public static class GuardianServiceManager
             return RunElevatedSelfCommand(InstallServiceArg, out message);
         }
 
-        // Stop & delete existing service cleanly if reinstalling from a new path
-        RunSc($"stop \"{SystemGuardianService.ServiceName}\"");
-        Thread.Sleep(500);
-        RunSc($"delete \"{SystemGuardianService.ServiceName}\"");
-        Thread.Sleep(400);
-
         string binPath = $"\\\"{exePath}\\\" {SystemGuardianService.ServiceArg}";
-        var (createCode, createOut, createErr) = RunSc(
-            $"create \"{SystemGuardianService.ServiceName}\" binPath= \"{binPath}\" start= auto obj= LocalSystem DisplayName= \"AppPrivacyLock Guardian Service\"");
+        var (queryCode, _, _) = RunSc($"query \"{SystemGuardianService.ServiceName}\"");
 
-        if (createCode != 0)
+        if (queryCode == 0)
         {
-            message = $"创建 SYSTEM 服务失败：{(string.IsNullOrWhiteSpace(createErr) ? createOut : createErr).Trim()}";
-            return false;
+            // Service already exists: stop and update in-place via `sc config` to avoid SCM Error 1072 (marked for deletion)
+            RunSc($"stop \"{SystemGuardianService.ServiceName}\"");
+            WaitForServiceStopped(timeoutMs: 4000);
+
+            var (cfgCode, cfgOut, cfgErr) = RunSc(
+                $"config \"{SystemGuardianService.ServiceName}\" binPath= \"{binPath}\" start= auto obj= LocalSystem DisplayName= \"AppPrivacyLock Guardian Service\"");
+
+            if (cfgCode != 0)
+            {
+                message = $"更新 SYSTEM 服务配置失败：{(string.IsNullOrWhiteSpace(cfgErr) ? cfgOut : cfgErr).Trim()}";
+                return false;
+            }
+        }
+        else
+        {
+            var (createCode, createOut, createErr) = RunSc(
+                $"create \"{SystemGuardianService.ServiceName}\" binPath= \"{binPath}\" start= auto obj= LocalSystem DisplayName= \"AppPrivacyLock Guardian Service\"");
+
+            if (createCode != 0)
+            {
+                message = $"创建 SYSTEM 服务失败：{(string.IsNullOrWhiteSpace(createErr) ? createOut : createErr).Trim()}";
+                return false;
+            }
         }
 
         RunSc($"description \"{SystemGuardianService.ServiceName}\" \"Protects AppPrivacyLock against unauthorized termination and backs up encrypted settings in ProgramData.\"");
         RunSc($"failure \"{SystemGuardianService.ServiceName}\" reset= 0 actions= restart/1000/restart/1000/restart/1000");
 
         var (startCode, startOut, startErr) = RunSc($"start \"{SystemGuardianService.ServiceName}\"");
-        if (startCode != 0)
+        if (startCode != 0 && !startOut.Contains("1056", StringComparison.Ordinal))
         {
             message = $"服务已注册但启动失败：{(string.IsNullOrWhiteSpace(startErr) ? startOut : startErr).Trim()}";
             return false;
@@ -86,7 +111,7 @@ public static class GuardianServiceManager
 
         GuardianIpc.NotifyAuthorizedExit(0);
         RunSc($"stop \"{SystemGuardianService.ServiceName}\"");
-        Thread.Sleep(600);
+        WaitForServiceStopped(timeoutMs: 4000);
 
         var (delCode, delOut, delErr) = RunSc($"delete \"{SystemGuardianService.ServiceName}\"");
         if (delCode != 0 && !delOut.Contains("1060", StringComparison.Ordinal))
@@ -97,6 +122,18 @@ public static class GuardianServiceManager
 
         message = "SYSTEM 守护服务已停止并彻底卸载";
         return true;
+    }
+
+    private static void WaitForServiceStopped(int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            var (code, stdout, _) = RunSc($"query \"{SystemGuardianService.ServiceName}\"");
+            if (code != 0 || stdout.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+                return;
+            Thread.Sleep(250);
+        }
     }
 
     private static bool RunElevatedSelfCommand(string arg, out string message)
@@ -165,9 +202,11 @@ public static class GuardianServiceManager
             if (proc == null)
                 return (-1, string.Empty, "无法启动 sc.exe");
 
+            // Read stderr asynchronously to prevent stdout/stderr buffer deadlock
+            Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
             string stdout = proc.StandardOutput.ReadToEnd();
-            string stderr = proc.StandardError.ReadToEnd();
             proc.WaitForExit(5000);
+            string stderr = stderrTask.Wait(1000) ? stderrTask.Result : string.Empty;
             return (proc.ExitCode, stdout, stderr);
         }
         catch (Exception ex)
