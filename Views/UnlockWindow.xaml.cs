@@ -149,6 +149,22 @@ public partial class UnlockWindow : Window
         return _pendingTcs.Task;
     }
 
+    public void BringExistingToFront()
+    {
+        if (_isClosed || !IsVisible)
+            return;
+
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        Win32.ForceForegroundWindow(hwnd);
+        Activate();
+        Focus();
+        if (_configService.HasPassword() && PasswordInput.IsEnabled)
+        {
+            PasswordInput.Focus();
+            Keyboard.Focus(PasswordInput);
+        }
+    }
+
     public void ForceCloseReusable()
     {
         _allowActualClose = true;
@@ -484,6 +500,21 @@ public partial class UnlockWindow : Window
         }
 
         _configService.ResetPasswordFailures();
+
+        // In maintenance/read-only mode (--verify-uninstall / --verify-upgrade), config.dat is locked by the running tray app.
+        // Authorize directly without pretending to overwrite the password file.
+        if (_configService.IsReadOnlyMode)
+        {
+            System.Windows.MessageBox.Show(
+                this,
+                "应急恢复密钥验证通过！本次维护操作已授权放行。\n（如需重置独立密码，请在主程序界面中操作。）",
+                "验证通过",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            CompleteSession(true);
+            return;
+        }
+
         var resetWindow = new SetPasswordWindow(_configService, _auditLogService, skipOldPasswordVerification: true)
         {
             Owner = this,

@@ -102,7 +102,292 @@ public class AppConfig
     /// </summary>
     public long LockoutUntilUtcTicks { get; set; } = 0;
 
+    /// <summary>
+    /// 网页守卫总开关（控制网页隐私锁 + 官方策略硬屏蔽）
+    /// </summary>
+    public bool WebGuardEnabled { get; set; } = true;
+
+    /// <summary>
+    /// 记录浏览器网页访问与关键词审计日志（DPAPI 加密，默认关闭，用户按需开启）
+    /// </summary>
+    public bool EnableWebVisitAuditLog { get; set; } = false;
+
+    /// <summary>
+    /// 为硬屏蔽网站启用系统 hosts 域名兜底（默认关闭，优先采用 Chrome/Edge/Firefox 官方企业策略）
+    /// </summary>
+    public bool UseHostsFallbackForHardBlock { get; set; } = false;
+
+    /// <summary>
+    /// 全局定时守护日程（默认关闭 = 7x24 全天候守护）
+    /// </summary>
+    public ScheduleConfig GlobalSchedule { get; set; } = new();
+
     public List<ProtectedAppItem> ProtectedApps { get; set; } = new();
+    public List<WebGuardRule> WebRules { get; set; } = new();
+    public List<TitleLockRule> TitleLockRules { get; set; } = new();
+}
+
+public enum WebRuleMode
+{
+    /// <summary>
+    /// 引擎 A：UI Automation 网页隐私锁（访问敏感网站时弹出模糊遮罩与密码/Hello 验证，不关闭其他标签页）
+    /// </summary>
+    PrivacyLock = 0,
+
+    /// <summary>
+    /// 引擎 B：浏览器官方企业策略 URLBlocklist（零闪屏底层硬屏蔽，无视无痕/DoH/代理）
+    /// </summary>
+    HardBlock = 1
+}
+
+public class ScheduleConfig
+{
+    public bool Enabled { get; set; } = false;
+
+    /// <summary>
+    /// 星期位掩码：bit 0 = 周一 (1) ... bit 6 = 周日 (64)，默认 127 表示每天
+    /// </summary>
+    public int DaysOfWeekMask { get; set; } = 127;
+
+    /// <summary>
+    /// 每日开始分钟数（0..1439，默认 09:00 = 540）
+    /// </summary>
+    public int StartMinutes { get; set; } = 9 * 60;
+
+    /// <summary>
+    /// 每日结束分钟数（0..1439，默认 18:00 = 1080）
+    /// </summary>
+    public int EndMinutes { get; set; } = 18 * 60;
+
+    public bool IsDayEnabled(DayOfWeek day)
+    {
+        int bit = day == DayOfWeek.Sunday ? 6 : ((int)day - 1);
+        return (DaysOfWeekMask & (1 << bit)) != 0;
+    }
+
+    public void SetDayEnabled(DayOfWeek day, bool enabled)
+    {
+        int bit = day == DayOfWeek.Sunday ? 6 : ((int)day - 1);
+        if (enabled)
+            DaysOfWeekMask |= (1 << bit);
+        else
+            DaysOfWeekMask &= ~(1 << bit);
+    }
+
+    public bool IsActiveAt(DateTime localNow)
+    {
+        if (!Enabled)
+            return true;
+
+        int nowMin = localNow.Hour * 60 + localNow.Minute;
+        if (StartMinutes == EndMinutes)
+            return IsDayEnabled(localNow.DayOfWeek);
+
+        if (StartMinutes < EndMinutes)
+        {
+            return IsDayEnabled(localNow.DayOfWeek) && nowMin >= StartMinutes && nowMin < EndMinutes;
+        }
+        else
+        {
+            // Overnight schedule (e.g., 22:00 - 07:00)
+            if (nowMin >= StartMinutes)
+                return IsDayEnabled(localNow.DayOfWeek);
+
+            if (nowMin < EndMinutes)
+            {
+                var yesterday = localNow.AddDays(-1).DayOfWeek;
+                return IsDayEnabled(yesterday);
+            }
+            return false;
+        }
+    }
+
+    public string SummaryText
+    {
+        get
+        {
+            if (!Enabled)
+                return "全天候生效（7×24）";
+
+            string start = $"{StartMinutes / 60:D2}:{StartMinutes % 60:D2}";
+            string end = $"{EndMinutes / 60:D2}:{EndMinutes % 60:D2}";
+            string days = DaysOfWeekMask switch
+            {
+                127 => "每天",
+                31 => "工作日 (周一至周五)",
+                96 => "周末 (周六至周日)",
+                0 => "未勾选日期",
+                _ => BuildDaysText()
+            };
+            return $"{days} {start} - {end}";
+        }
+    }
+
+    private string BuildDaysText()
+    {
+        string[] names = { "一", "二", "三", "四", "五", "六", "日" };
+        var active = new List<string>();
+        for (int i = 0; i < 7; i++)
+        {
+            if ((DaysOfWeekMask & (1 << i)) != 0)
+                active.Add(names[i]);
+        }
+        return "周" + string.Join("、", active);
+    }
+}
+
+public class WebGuardRule : INotifyPropertyChanged
+{
+    private bool _isEnabled = true;
+    private long _tempAllowUntilUtcTicks;
+
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 匹配规则：域名/URL 片段（如 mail.google.com、bilibili.com/video）或页面标题关键词
+    /// </summary>
+    public string Pattern { get; set; } = string.Empty;
+
+    public WebRuleMode Mode { get; set; } = WebRuleMode.PrivacyLock;
+
+    /// <summary>
+    /// 隐私锁模式下，用户取消验证后是否自动发送 Ctrl+W 关闭该敏感标签页
+    /// </summary>
+    public bool AutoCloseTabOnCancel { get; set; } = true;
+
+    /// <summary>
+    /// 隐私锁验证通过后的临时放行时长（秒）
+    /// </summary>
+    public int UnlockDurationSeconds { get; set; } = 300;
+
+    public bool IsEnabled
+    {
+        get => _isEnabled;
+        set
+        {
+            if (_isEnabled != value)
+            {
+                _isEnabled = value;
+                OnPropertyChanged();
+                NotifyStatusChanged();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 硬屏蔽规则的临时放行截止时间（UTC Ticks）
+    /// </summary>
+    public long TempAllowUntilUtcTicks
+    {
+        get => _tempAllowUntilUtcTicks;
+        set
+        {
+            if (_tempAllowUntilUtcTicks != value)
+            {
+                _tempAllowUntilUtcTicks = value;
+                OnPropertyChanged();
+                NotifyStatusChanged();
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public bool IsTemporarilyAllowed =>
+        TempAllowUntilUtcTicks > 0 && DateTime.UtcNow.Ticks < TempAllowUntilUtcTicks;
+
+    [JsonIgnore]
+    public bool IsHardBlock => Mode == WebRuleMode.HardBlock;
+
+    [JsonIgnore]
+    public string ModeBadgeText => Mode == WebRuleMode.HardBlock ? "强力屏蔽" : "网页隐私锁";
+
+    [JsonIgnore]
+    public string StatusBadgeText
+    {
+        get
+        {
+            if (!IsEnabled) return "已停用";
+            if (IsTemporarilyAllowed)
+            {
+                int mins = Math.Max(1, (int)Math.Ceiling(TimeSpan.FromTicks(TempAllowUntilUtcTicks - DateTime.UtcNow.Ticks).TotalMinutes));
+                return $"临时放行({mins}分)";
+            }
+            return Mode == WebRuleMode.HardBlock ? "已阻断" : "守护中";
+        }
+    }
+
+    [JsonIgnore]
+    public string DetailSummaryText =>
+        Mode == WebRuleMode.HardBlock
+            ? "Chrome/Edge/Firefox 官方底层策略阻断（无视无痕与代理）"
+            : $"访问时遮罩并要求验证 · 解锁放行 {Math.Max(1, UnlockDurationSeconds / 60)} 分钟" +
+              (AutoCloseTabOnCancel ? " · 取消自动关标签" : " · 取消保持遮罩");
+
+    public void NotifyStatusChanged()
+    {
+        OnPropertyChanged(nameof(IsTemporarilyAllowed));
+        OnPropertyChanged(nameof(IsHardBlock));
+        OnPropertyChanged(nameof(ModeBadgeText));
+        OnPropertyChanged(nameof(StatusBadgeText));
+        OnPropertyChanged(nameof(DetailSummaryText));
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    }
+}
+
+public class TitleLockRule : INotifyPropertyChanged
+{
+    private bool _isEnabled = true;
+
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = string.Empty;
+    public string TitleKeyword { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 可选限定进程名（不含 .exe，留空表示匹配任意包含该关键词的窗口）
+    /// </summary>
+    public string ProcessFilter { get; set; } = string.Empty;
+
+    public LockMode LockMode { get; set; } = LockMode.BlurOverlay;
+    public int AutoRelockSeconds { get; set; } = 180;
+
+    public bool IsEnabled
+    {
+        get => _isEnabled;
+        set
+        {
+            if (_isEnabled != value)
+            {
+                _isEnabled = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(SummaryText));
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public string SummaryText
+    {
+        get
+        {
+            string scope = string.IsNullOrWhiteSpace(ProcessFilter) ? "所有窗口" : $"仅 {ProcessFilter}.exe";
+            string mode = LockMode == LockMode.MinimizeIntercept ? "最小化拦截" : "实时遮罩";
+            return $"关键词「{TitleKeyword}」· {scope} · {mode}";
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    }
 }
 
 public class ProtectedAppItem : INotifyPropertyChanged

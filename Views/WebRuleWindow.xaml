@@ -1,0 +1,79 @@
+<Window x:Class="AppPrivacyLock.Views.WebRuleWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="添加 / 编辑网页守卫规则"
+        Width="490"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource BgCanvas}"
+        Foreground="{StaticResource TextPrimary}">
+    <StackPanel Margin="24,20,24,22">
+        <TextBlock x:Name="HeaderTitleText" Text="添加网页守卫规则" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+        <TextBlock Text="支持域名（如 mail.google.com）、路径前缀或页面标题关键词" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,16"/>
+
+        <TextBlock Text="规则名称" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+        <TextBox x:Name="NameBox" Style="{StaticResource DarkTextBox}" Height="36" Margin="0,0,0,12"/>
+
+        <TextBlock Text="网址域名 / 路径 / 标题关键词" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+        <TextBox x:Name="PatternBox" Style="{StaticResource DarkTextBox}" Height="36" Margin="0,0,0,14"/>
+
+        <TextBlock Text="管控模式" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8"/>
+        <Grid Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <RadioButton x:Name="PrivacyLockRadio" Grid.Column="0" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" IsChecked="True" Checked="ModeRadio_Changed">
+                <StackPanel>
+                    <TextBlock Text="网页隐私锁" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                    <TextBlock Text="切到此网页时遮罩并要求密码/Hello，不关其他标签" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                </StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="HardBlockRadio" Grid.Column="2" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" Checked="ModeRadio_Changed">
+                <StackPanel>
+                    <TextBlock Text="强力屏蔽" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource DangerFg}"/>
+                    <TextBlock Text="官方浏览器策略零闪屏阻断，无视无痕与代理" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                </StackPanel>
+            </RadioButton>
+        </Grid>
+
+        <!-- Privacy Lock Specific Options -->
+        <StackPanel x:Name="PrivacyOptionsPanel" Margin="0,0,0,14">
+            <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="140"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="验证通过后临时放行时长" FontSize="12.5" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                <ComboBox x:Name="UnlockDurationCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}">
+                    <ComboBoxItem Content="1 分钟" Tag="60"/>
+                    <ComboBoxItem Content="3 分钟" Tag="180"/>
+                    <ComboBoxItem Content="5 分钟" Tag="300"/>
+                    <ComboBoxItem Content="15 分钟" Tag="900"/>
+                    <ComboBoxItem Content="30 分钟" Tag="1800"/>
+                </ComboBox>
+            </Grid>
+
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="取消验证时自动关闭该标签页 (Ctrl+W)" FontSize="12.5" Foreground="{StaticResource TextPrimary}"/>
+                    <TextBlock Text="关闭后仅关闭当前敏感标签，不影响其他已打开网页" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                </StackPanel>
+                <CheckBox x:Name="AutoCloseTabCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" IsChecked="True"/>
+            </Grid>
+        </StackPanel>
+
+        <TextBlock x:Name="ErrorText" Foreground="{StaticResource DangerFg}" FontSize="12" Margin="0,0,0,10" Visibility="Collapsed"/>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
+            <Button Content="取消" Style="{StaticResource SecondaryButton}" Click="CancelButton_Click" Margin="0,0,10,0" MinWidth="82"/>
+            <Button Content="保存规则" Style="{StaticResource PrimaryButton}" Click="SaveButton_Click" MinWidth="104"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

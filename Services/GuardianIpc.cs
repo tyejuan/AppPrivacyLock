@@ -1,6 +1,5 @@
 using System.IO;
 using System.IO.Pipes;
-using System.Security.Principal;
 using System.Text;
 
 namespace AppPrivacyLock.Services;
@@ -47,16 +46,14 @@ public static class GuardianIpc
         if (encryptedConfigBytes == null || encryptedConfigBytes.Length == 0)
             return false;
 
-        string sid = GetCurrentUserSidSafe();
         string b64 = Convert.ToBase64String(encryptedConfigBytes);
-        string? reply = SendCommand($"SYNC_BACKUP|{sid}|{b64}", timeoutMs: 600);
+        string? reply = SendCommand($"SYNC_BACKUP|{b64}", timeoutMs: 600);
         return reply == "OK";
     }
 
     public static byte[]? TryFetchEncryptedBackup()
     {
-        string sid = GetCurrentUserSidSafe();
-        string? reply = SendCommand($"GET_BACKUP|{sid}", timeoutMs: 600);
+        string? reply = SendCommand("GET_BACKUP", timeoutMs: 600);
         if (reply != null && reply.StartsWith("BACKUP|", StringComparison.Ordinal))
         {
             string b64 = reply["BACKUP|".Length..];
@@ -75,16 +72,18 @@ public static class GuardianIpc
         return null;
     }
 
-    private static string GetCurrentUserSidSafe()
+    /// <summary>
+    /// 请求 SYSTEM 守护服务同步写入 Chrome / Edge / Firefox 官方 URLBlocklist 策略（及可选 hosts 兜底），
+    /// 普通权限桌面客户端也可免 UAC 无感应用底层网站屏蔽。
+    /// </summary>
+    public static bool SyncWebBlockPolicies(string payloadJson)
     {
-        try
-        {
-            return WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
-        }
-        catch
-        {
-            return Environment.UserName;
-        }
+        if (string.IsNullOrWhiteSpace(payloadJson))
+            return false;
+
+        string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
+        string? reply = SendCommand($"SYNC_WEB_POLICY|{b64}", timeoutMs: 1200);
+        return reply == "OK";
     }
 
     private static string? SendCommand(string command, int timeoutMs)

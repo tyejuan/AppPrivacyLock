@@ -13,6 +13,11 @@ internal static class Win32
     public const uint EVENT_OBJECT_SHOW = 0x8002;
     public const uint EVENT_OBJECT_HIDE = 0x8003;
     public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+    public const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
+
+    public const byte VK_CONTROL = 0x11;
+    public const byte VK_W = 0x57;
+    public const uint KEYEVENTF_KEYUP = 0x0002;
 
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
@@ -249,6 +254,22 @@ internal static class Win32
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    public static void SendCtrlWToWindow(IntPtr targetHwnd)
+    {
+        if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd))
+            return;
+
+        ForceForegroundWindow(targetHwnd);
+        Thread.Sleep(40);
+        keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
+        keybd_event(VK_W, 0, 0, UIntPtr.Zero);
+        keybd_event(VK_W, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

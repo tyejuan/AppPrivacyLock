@@ -102,12 +102,18 @@ public static class GuardianServiceManager
         return true;
     }
 
-    public static bool StopAndUninstall(out string message)
+    public static bool StopAndUninstall(out string message, string? serviceUninstallToken = null)
     {
         if (!ProcessProtectionService.IsElevated())
         {
-            return RunElevatedSelfCommand(UninstallServiceArg, out message);
+            string tokenArg = string.IsNullOrWhiteSpace(serviceUninstallToken)
+                ? UninstallServiceArg
+                : $"{UninstallServiceArg} \"{serviceUninstallToken}\"";
+            return RunElevatedSelfCommand(tokenArg, out message);
         }
+
+        // Clear any managed browser policies before removing the SYSTEM service
+        try { WebPolicyService.ClearAllManagedPolicies(); } catch { }
 
         GuardianIpc.NotifyAuthorizedExit(0);
         RunSc($"stop \"{SystemGuardianService.ServiceName}\"");

@@ -13,6 +13,7 @@ public partial class App : System.Windows.Application
     private const string AuthorizedUninstallEventName = "Local\\AppPrivacyLock_AuthorizedUninstall_Event";
     public const string RestartTokenArg = "--restart-token";
     public const string VerifyUninstallArg = "--verify-uninstall";
+    public const string VerifyUpgradeArg = "--verify-upgrade";
 
     private Mutex? _singleInstanceMutex;
     private EventWaitHandle? _wakeUpEvent;
@@ -21,6 +22,7 @@ public partial class App : System.Windows.Application
     private ConfigService? _configService;
     private AuditLogService? _auditLogService;
     private AppGuardService? _guardService;
+    private WebGuardService? _webGuardService;
     private WatchdogService? _watchdogService;
     private MainWindow? _mainWindow;
 
@@ -46,17 +48,47 @@ public partial class App : System.Windows.Application
         if (e.Args.Length >= 1 &&
             string.Equals(e.Args[0], GuardianServiceManager.UninstallServiceArg, StringComparison.OrdinalIgnoreCase))
         {
+            // Security gate: require a valid one-time service-uninstall token if password or self-protection is configured
+            string? providedToken = e.Args.Length >= 2 ? e.Args[1] : null;
+            bool authorized = true;
+            try
+            {
+                using var roConfig = new ConfigService(readOnlyMode: true);
+                if (roConfig.HasPassword() || roConfig.Config.EnableSelfProtection)
+                {
+                    authorized = roConfig.ConsumeOneTimeServiceUninstallToken(providedToken);
+                }
+            }
+            catch
+            {
+                authorized = false;
+            }
+
+            if (!authorized)
+            {
+                Environment.Exit(5); // ERROR_ACCESS_DENIED
+                return;
+            }
+
             bool ok = GuardianServiceManager.StopAndUninstall(out _);
             Environment.Exit(ok ? 0 : 1);
             return;
         }
 
-        // 0.6 Anti-Uninstall authentication gate invoked by Inno Setup InitializeUninstall()
+        // 0.6 Anti-Uninstall & Upgrade authentication gate invoked by Inno Setup
         if (e.Args.Length >= 1 &&
             string.Equals(e.Args[0], VerifyUninstallArg, StringComparison.OrdinalIgnoreCase))
         {
             base.OnStartup(e);
-            int code = RunVerifyUninstallFlow();
+            int code = RunVerifyMaintenanceFlow(isUpgrade: false);
+            Environment.Exit(code);
+            return;
+        }
+        if (e.Args.Length >= 1 &&
+            string.Equals(e.Args[0], VerifyUpgradeArg, StringComparison.OrdinalIgnoreCase))
+        {
+            base.OnStartup(e);
+            int code = RunVerifyMaintenanceFlow(isUpgrade: true);
             Environment.Exit(code);
             return;
         }
@@ -231,6 +263,7 @@ public partial class App : System.Windows.Application
 
         var catalogService = new ProcessCatalogService();
         _guardService = new AppGuardService(_configService, helloService, _auditLogService, Dispatcher);
+        _webGuardService = new WebGuardService(_configService, _guardService, _auditLogService, Dispatcher);
         _watchdogService = new WatchdogService();
 
         _mainWindow = new MainWindow(
@@ -238,6 +271,7 @@ public partial class App : System.Windows.Application
             helloService,
             catalogService,
             _guardService,
+            _webGuardService,
             _watchdogService,
             _auditLogService);
         MainWindow = _mainWindow;
@@ -279,6 +313,7 @@ public partial class App : System.Windows.Application
         }
 
         _guardService.Start();
+        _webGuardService.Start();
     }
 
     private void OnAppSessionEnding(object sender, SessionEndingCancelEventArgs e)
@@ -292,7 +327,7 @@ public partial class App : System.Windows.Application
         Dispatcher.BeginInvoke(() => _mainWindow?.HandleSystemSessionEnding());
     }
 
-    private static int RunVerifyUninstallFlow()
+    private static int RunVerifyMaintenanceFlow(bool isUpgrade)
     {
         try
         {
@@ -305,8 +340,10 @@ public partial class App : System.Windows.Application
                 var unlockWindow = new UnlockWindow(
                     roConfig,
                     helloService,
-                    "卸载应用界面隐私锁",
-                    "卸载程序并移除所有隐私保护需要验证身份");
+                    isUpgrade ? "升级安装应用界面隐私锁" : "卸载应用界面隐私锁",
+                    isUpgrade
+                        ? "覆盖升级程序并暂停当前守护需要验证身份"
+                        : "卸载程序并移除所有隐私保护需要验证身份");
 
                 bool? ok = unlockWindow.ShowDialog();
                 if (ok != true || !unlockWindow.IsAuthenticated)
@@ -315,26 +352,84 @@ public partial class App : System.Windows.Application
                 }
             }
 
-            // Verified! Authorize SYSTEM service & running main tray app to shut down cleanly before files are deleted.
-            GuardianIpc.NotifyAuthorizedExit(graceSeconds: 0);
-            roConfig.CreateOneTimeUninstallToken();
+            if (!isUpgrade)
+            {
+                // Clear managed browser URLBlocklist/hosts policies and authorize --uninstall-service during uninstall
+                try { WebPolicyService.ClearAllManagedPolicies(); } catch { }
+                roConfig.CreateOneTimeServiceUninstallToken();
+            }
+
+            // Verified! Authorize SYSTEM service & running main tray app to shut down cleanly before files are replaced/deleted.
+            GuardianIpc.NotifyAuthorizedExit(graceSeconds: isUpgrade ? 45 : 0);
+            roConfig.CreateOneTimeAuthorizedExitToken(isUpgrade ? "UPGRADE" : "UNINSTALL");
 
             try
             {
                 using var evt = EventWaitHandle.OpenExisting(AuthorizedUninstallEventName);
                 evt.Set();
-                Thread.Sleep(500);
             }
             catch
             {
                 // Main tray app is not running; nothing to signal
             }
 
+            // Wait up to 3.5 seconds for the live tray instance in this session to exit and release exe/config file locks
+            WaitForSiblingDesktopProcessesToExit(timeoutMs: 3500);
             return 0;
         }
         catch
         {
             return 1;
+        }
+    }
+
+    private static void WaitForSiblingDesktopProcessesToExit(int timeoutMs)
+    {
+        int selfPid = Environment.ProcessId;
+        int selfSession = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        string? selfPath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(selfPath))
+            return;
+
+        string procName = System.IO.Path.GetFileNameWithoutExtension(selfPath);
+        long deadline = Environment.TickCount64 + timeoutMs;
+
+        while (Environment.TickCount64 < deadline)
+        {
+            bool anyAlive = false;
+            try
+            {
+                var procs = System.Diagnostics.Process.GetProcessesByName(procName);
+                try
+                {
+                    foreach (var p in procs)
+                    {
+                        if (p.Id == selfPid || p.SessionId != selfSession)
+                            continue;
+
+                        string? path = Native.Win32.TryGetProcessPath((uint)p.Id);
+                        if (!string.IsNullOrWhiteSpace(path) &&
+                            string.Equals(path, selfPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            anyAlive = true;
+                            break;
+                        }
+                    }
+                }
+                finally
+                {
+                    foreach (var p in procs) p.Dispose();
+                }
+            }
+            catch
+            {
+                break;
+            }
+
+            if (!anyAlive)
+                break;
+
+            Thread.Sleep(150);
         }
     }
 
@@ -360,7 +455,7 @@ public partial class App : System.Windows.Application
                     {
                         Dispatcher.BeginInvoke(() => mainWindow.ShowMainWindowFromTray(requireAuthOverride: true));
                     }
-                    else if (idx == 1 && _configService?.ConsumeOneTimeUninstallToken() == true)
+                    else if (idx == 1 && _configService?.ConsumeOneTimeAuthorizedExitToken(out _) == true)
                     {
                         Dispatcher.BeginInvoke(mainWindow.HandleAuthorizedUninstallShutdown);
                         break;
@@ -386,6 +481,7 @@ public partial class App : System.Windows.Application
         _authorizedUninstallEvent?.Dispose();
         _wakeUpCts?.Dispose();
 
+        _webGuardService?.Dispose();
         _guardService?.Dispose();
         _watchdogService?.Dispose();
         ProcessProtectionService.DisableDaclProtection();

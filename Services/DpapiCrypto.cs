@@ -107,7 +107,10 @@ internal static class DpapiCrypto
             FreeBlob(ref inputBlob);
             FreeBlob(ref entropyBlob);
             if (outputBlob.pbData != IntPtr.Zero)
+            {
+                ZeroUnmanaged(outputBlob.pbData, outputBlob.cbData);
                 LocalFree(outputBlob.pbData);
+            }
         }
     }
 
@@ -122,9 +125,25 @@ internal static class DpapiCrypto
     {
         if (blob.pbData != IntPtr.Zero)
         {
+            ZeroUnmanaged(blob.pbData, blob.cbData);
             Marshal.FreeHGlobal(blob.pbData);
             blob.pbData = IntPtr.Zero;
             blob.cbData = 0;
+        }
+    }
+
+    private static void ZeroUnmanaged(IntPtr ptr, int length)
+    {
+        if (ptr == IntPtr.Zero || length <= 0)
+            return;
+
+        byte[] zeros = new byte[Math.Min(length, 4096)];
+        int offset = 0;
+        while (offset < length)
+        {
+            int chunk = Math.Min(zeros.Length, length - offset);
+            Marshal.Copy(zeros, 0, ptr + offset, chunk);
+            offset += chunk;
         }
     }
 }

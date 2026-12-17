@@ -2,7 +2,7 @@
 ; Build via: iscc /DAppVersion=1.1.1 /DSourceExe="..\publish-scd\AppPrivacyLock.exe" installer\AppPrivacyLock.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.1.2"
+  #define AppVersion "1.2.0"
 #endif
 
 #ifndef SourceExe
@@ -85,12 +85,30 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
+  ExePath: String;
+  VersionMS, VersionLS: Cardinal;
   ResultCode: Integer;
 begin
+  Result := '';
+  ExePath := ExpandConstant('{app}\AppPrivacyLock.exe');
+
+  // If upgrading an existing v1.2.0+ installation, authenticate first and cleanly exit the live tray app
+  // VersionMS packs (Major shl 16) or Minor: 1.2.x.x => $00010002
+  if FileExists(ExePath) then
+  begin
+    if GetVersionNumbers(ExePath, VersionMS, VersionLS) and (VersionMS >= $00010002) then
+    begin
+      if not Exec(ExePath, '--verify-upgrade', '', SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+      begin
+        Result := '身份验证未通过或已取消，覆盖升级已中止。' + #13#10 + 'Authentication failed or cancelled. Upgrade aborted.';
+        Exit;
+      end;
+    end;
+  end;
+
   // Stop existing SYSTEM Guardian Service cleanly before overwriting AppPrivacyLock.exe during upgrades
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppPrivacyLockSvc', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(600);
-  Result := '';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

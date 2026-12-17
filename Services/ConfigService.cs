@@ -24,10 +24,13 @@ public class ConfigService : IDisposable
     private readonly string _legacyPlainConfigPath;
     private readonly string _elevateTokenPath;
     private readonly string _uninstallTokenPath;
+    private readonly string _serviceUninstallTokenPath;
+    private readonly string _lockoutStatePath;
     private FileStream? _lockedConfigStream;
     private bool _disposed;
 
     public AppConfig Config { get; private set; }
+    public bool IsReadOnlyMode => _readOnlyMode;
     public bool WasRecoveredFromRegistryBackup { get; private set; }
     public bool WasRecoveredFromSystemServiceBackup { get; private set; }
     public bool WasMigratedFromPlaintext { get; private set; }
@@ -44,8 +47,11 @@ public class ConfigService : IDisposable
         _legacyPlainConfigPath = Path.Combine(_configDirectory, "config.json");
         _elevateTokenPath = Path.Combine(_configDirectory, ".elevate_token");
         _uninstallTokenPath = Path.Combine(_configDirectory, ".uninstall_token");
+        _serviceUninstallTokenPath = Path.Combine(_configDirectory, ".svc_uninstall_token");
+        _lockoutStatePath = Path.Combine(_configDirectory, "lockout.dat");
 
         Config = LoadAndProtect();
+        SyncLockoutFromSharedFile();
     }
 
     private AppConfig LoadAndProtect()
@@ -221,8 +227,15 @@ public class ConfigService : IDisposable
     private static AppConfig? DecryptConfigBlob(byte[] encryptedBytes)
     {
         byte[] plainBytes = DpapiCrypto.Unprotect(encryptedBytes);
-        string json = Encoding.UTF8.GetString(plainBytes);
-        return JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
+        try
+        {
+            string json = Encoding.UTF8.GetString(plainBytes);
+            return JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plainBytes);
+        }
     }
 
     public void Save()
@@ -235,7 +248,15 @@ public class ConfigService : IDisposable
             Directory.CreateDirectory(_configDirectory);
             string json = JsonSerializer.Serialize(Config, JsonOptions);
             byte[] plainBytes = Encoding.UTF8.GetBytes(json);
-            byte[] encryptedBytes = DpapiCrypto.Protect(plainBytes);
+            byte[] encryptedBytes;
+            try
+            {
+                encryptedBytes = DpapiCrypto.Protect(plainBytes);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plainBytes);
+            }
 
             // 1. Write to locked FileStream without ever releasing the anti-delete lock
             try
@@ -383,10 +404,12 @@ public class ConfigService : IDisposable
     }
 
     /// <summary>
-    /// 获取防暴破剩余冷却秒数（0 表示当前允许输入密码）
+    /// 获取防暴破剩余冷却秒数（0 表示当前允许输入密码）。
+    /// 始终与独立共享 lockout.dat 同步，确保卸载/升级只读验证子进程也无法通过重开弹窗重置冷却。
     /// </summary>
     public int GetRemainingLockoutSeconds()
     {
+        SyncLockoutFromSharedFile();
         if (Config.LockoutUntilUtcTicks <= 0)
             return 0;
 
@@ -403,6 +426,7 @@ public class ConfigService : IDisposable
     /// </summary>
     public int RecordPasswordFailure()
     {
+        SyncLockoutFromSharedFile();
         Config.FailedPasswordAttempts++;
         int lockoutSeconds = Config.FailedPasswordAttempts switch
         {
@@ -417,17 +441,92 @@ public class ConfigService : IDisposable
             Config.LockoutUntilUtcTicks = DateTime.UtcNow.AddSeconds(lockoutSeconds).Ticks;
         }
 
+        WriteSharedLockoutState(Config.FailedPasswordAttempts, Config.LockoutUntilUtcTicks);
         Save();
         return lockoutSeconds;
     }
 
     public void ResetPasswordFailures()
     {
+        WriteSharedLockoutState(0, 0);
         if (Config.FailedPasswordAttempts != 0 || Config.LockoutUntilUtcTicks != 0)
         {
             Config.FailedPasswordAttempts = 0;
             Config.LockoutUntilUtcTicks = 0;
             Save();
+        }
+    }
+
+    private void SyncLockoutFromSharedFile()
+    {
+        try
+        {
+            if (!File.Exists(_lockoutStatePath))
+                return;
+
+            byte[] encrypted;
+            using (var fs = new FileStream(_lockoutStatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                if (fs.Length == 0)
+                    return;
+                encrypted = new byte[fs.Length];
+                _ = fs.Read(encrypted, 0, encrypted.Length);
+            }
+
+            byte[] plain = DpapiCrypto.Unprotect(encrypted);
+            string text;
+            try
+            {
+                text = Encoding.UTF8.GetString(plain).Trim();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+
+            string[] parts = text.Split('|');
+            if (parts.Length == 2 &&
+                int.TryParse(parts[0], out int fails) &&
+                long.TryParse(parts[1], out long untilTicks))
+            {
+                if (fails > Config.FailedPasswordAttempts || untilTicks > Config.LockoutUntilUtcTicks)
+                {
+                    Config.FailedPasswordAttempts = Math.Max(Config.FailedPasswordAttempts, fails);
+                    Config.LockoutUntilUtcTicks = Math.Max(Config.LockoutUntilUtcTicks, untilTicks);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient lockout read errors
+        }
+    }
+
+    private void WriteSharedLockoutState(int fails, long untilTicks)
+    {
+        try
+        {
+            Directory.CreateDirectory(_configDirectory);
+            byte[] plain = Encoding.UTF8.GetBytes($"{fails}|{untilTicks}");
+            byte[] encrypted;
+            try
+            {
+                encrypted = DpapiCrypto.Protect(plain);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+
+            using var fs = new FileStream(_lockoutStatePath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
+            fs.Position = 0;
+            fs.Write(encrypted, 0, encrypted.Length);
+            fs.SetLength(encrypted.Length);
+            fs.Flush(true);
+        }
+        catch
+        {
+            // Keep app functional
         }
     }
 
@@ -476,22 +575,32 @@ public class ConfigService : IDisposable
     }
 
     /// <summary>
-    /// 签发一次性卸载授权令牌（45 秒有效，DPAPI 加密），用于通知运行中的主进程和平退出。
+    /// 签发一次性授权退出令牌（45 秒有效，DPAPI 加密），用于卸载/覆盖升级时通知运行中的主进程和平退出。
     /// </summary>
-    public void CreateOneTimeUninstallToken()
+    public void CreateOneTimeAuthorizedExitToken(string purpose = "UNINSTALL")
     {
         Directory.CreateDirectory(_configDirectory);
+        string safePurpose = string.IsNullOrWhiteSpace(purpose) ? "UNINSTALL" : purpose.Trim().ToUpperInvariant();
         string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         long expireUtcTicks = DateTime.UtcNow.AddSeconds(45).Ticks;
-        byte[] encrypted = DpapiCrypto.Protect(Encoding.UTF8.GetBytes($"UNINSTALL|{nonce}|{expireUtcTicks}"));
-        File.WriteAllBytes(_uninstallTokenPath, encrypted);
+        byte[] plain = Encoding.UTF8.GetBytes($"{safePurpose}|{nonce}|{expireUtcTicks}");
+        try
+        {
+            byte[] encrypted = DpapiCrypto.Protect(plain);
+            File.WriteAllBytes(_uninstallTokenPath, encrypted);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+        }
     }
 
     /// <summary>
-    /// 校验并销毁一次性卸载授权令牌。
+    /// 校验并销毁一次性授权退出令牌（支持 UNINSTALL / UPGRADE）。
     /// </summary>
-    public bool ConsumeOneTimeUninstallToken()
+    public bool ConsumeOneTimeAuthorizedExitToken(out string? purpose)
     {
+        purpose = null;
         if (!File.Exists(_uninstallTokenPath))
             return false;
 
@@ -500,12 +609,90 @@ public class ConfigService : IDisposable
             byte[] encrypted = File.ReadAllBytes(_uninstallTokenPath);
             File.Delete(_uninstallTokenPath);
 
-            string content = Encoding.UTF8.GetString(DpapiCrypto.Unprotect(encrypted)).Trim();
+            byte[] plain = DpapiCrypto.Unprotect(encrypted);
+            string content;
+            try
+            {
+                content = Encoding.UTF8.GetString(plain).Trim();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+
             string[] parts = content.Split('|');
-            if (parts.Length != 3 || parts[0] != "UNINSTALL")
+            if (parts.Length != 3 || (parts[0] != "UNINSTALL" && parts[0] != "UPGRADE"))
                 return false;
 
+            purpose = parts[0];
             return long.TryParse(parts[2], out long expireTicks) && DateTime.UtcNow.Ticks <= expireTicks;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 签发一次性 SYSTEM 服务卸载令牌（120 秒有效），防止未鉴权命令行直接调用 --uninstall-service。
+    /// </summary>
+    public string CreateOneTimeServiceUninstallToken()
+    {
+        Directory.CreateDirectory(_configDirectory);
+        string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        long expireUtcTicks = DateTime.UtcNow.AddSeconds(120).Ticks;
+        byte[] plain = Encoding.UTF8.GetBytes($"SVC_UNINSTALL|{token}|{expireUtcTicks}");
+        try
+        {
+            byte[] encrypted = DpapiCrypto.Protect(plain);
+            File.WriteAllBytes(_serviceUninstallTokenPath, encrypted);
+            return token;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+        }
+    }
+
+    /// <summary>
+    /// 校验并销毁一次性 SYSTEM 服务卸载令牌（若 providedToken 为空则允许校验同会话已签发的令牌文件，例如 Inno Setup 卸载阶段）。
+    /// </summary>
+    public bool ConsumeOneTimeServiceUninstallToken(string? providedToken = null)
+    {
+        if (!File.Exists(_serviceUninstallTokenPath))
+            return false;
+
+        try
+        {
+            byte[] encrypted = File.ReadAllBytes(_serviceUninstallTokenPath);
+            File.Delete(_serviceUninstallTokenPath);
+
+            byte[] plain = DpapiCrypto.Unprotect(encrypted);
+            string content;
+            try
+            {
+                content = Encoding.UTF8.GetString(plain).Trim();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+
+            string[] parts = content.Split('|');
+            if (parts.Length != 3 || parts[0] != "SVC_UNINSTALL")
+                return false;
+
+            if (!long.TryParse(parts[2], out long expireTicks) || DateTime.UtcNow.Ticks > expireTicks)
+                return false;
+
+            if (!string.IsNullOrWhiteSpace(providedToken))
+            {
+                return CryptographicOperations.FixedTimeEquals(
+                    Encoding.UTF8.GetBytes(parts[1]),
+                    Encoding.UTF8.GetBytes(providedToken.Trim()));
+            }
+
+            return true;
         }
         catch
         {

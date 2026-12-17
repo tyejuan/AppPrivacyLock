@@ -79,6 +79,16 @@
                         </StackPanel>
                     </RadioButton>
 
+                    <RadioButton x:Name="NavWeb"
+                                 GroupName="SidebarNav"
+                                 Style="{StaticResource NavTabStyle}"
+                                 Checked="NavTab_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconGlobe}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.7" Width="16" Height="16" Stretch="Uniform" Margin="0,0,10,0"/>
+                            <TextBlock Text="网页守卫" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+
                     <RadioButton x:Name="NavSettings"
                                  GroupName="SidebarNav"
                                  Style="{StaticResource NavTabStyle}"
@@ -203,10 +213,19 @@
                             </StackPanel>
                         </Button>
                         <Button Style="{StaticResource SecondaryButton}"
-                                Click="BrowseExeButton_Click">
+                                Click="BrowseExeButton_Click"
+                                Margin="0,0,8,0">
                             <StackPanel Orientation="Horizontal">
                                 <Path Data="{StaticResource IconFolder}" Stroke="{StaticResource TextPrimary}" StrokeThickness="1.6" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
                                 <TextBlock Text="选择 .exe" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource SecondaryButton}"
+                                Click="AddTitleLockRuleButton_Click"
+                                ToolTip="按窗口标题关键词锁定单个敏感窗口，无需锁定整个软件">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="{StaticResource IconTag}" Stroke="#60A5FA" StrokeThickness="1.6" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                <TextBlock Text="标题关键词锁" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                     </StackPanel>
@@ -245,9 +264,10 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Protected Apps List -->
+                <!-- Protected Apps & Title Keyword Rules List -->
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                    <ItemsControl x:Name="ProtectedAppsItemsControl">
+                    <StackPanel>
+                        <ItemsControl x:Name="ProtectedAppsItemsControl">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Border Background="{StaticResource BgSurface}"
@@ -389,6 +409,256 @@
                                                     Click="RemoveAppButton_Click"
                                                     ToolTip="从受保护列表移除">
                                                 <Path Data="{StaticResource IconTrash}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeLineJoin="Round" Width="15" Height="15" Stretch="Uniform"/>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                        <!-- Window Title Keyword Lock Section (shown when rules exist) -->
+                        <StackPanel x:Name="TitleLockSection" Margin="0,12,0,4" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal" Margin="2,0,0,10">
+                                <Path Data="{StaticResource IconTag}" Stroke="#60A5FA" StrokeThickness="1.6" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                <TextBlock Text="窗口标题关键词锁" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                <TextBlock Text="（仅锁包含指定关键词的特定窗口）" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            </StackPanel>
+                            <ItemsControl x:Name="TitleLockRulesItemsControl">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{StaticResource BgSurface}"
+                                                BorderBrush="{StaticResource BorderSubtle}"
+                                                BorderThickness="1"
+                                                CornerRadius="10"
+                                                Padding="14,10"
+                                                Margin="0,0,0,8">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                                    <TextBlock Text="{Binding SummaryText}" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                                <CheckBox Grid.Column="1"
+                                                          Style="{StaticResource ToggleSwitch}"
+                                                          IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                          Click="TitleRuleEnabledCheckBox_Click"
+                                                          Margin="12,0"/>
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                                    <Button Style="{StaticResource GhostButton}"
+                                                            Tag="{Binding}"
+                                                            Click="EditTitleLockRuleButton_Click"
+                                                            ToolTip="编辑标题锁规则"
+                                                            Margin="0,0,4,0">
+                                                        <Path Data="{StaticResource IconSliders}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="14" Height="14" Stretch="Uniform"/>
+                                                    </Button>
+                                                    <Button Style="{StaticResource DangerGhostButton}"
+                                                            Tag="{Binding}"
+                                                            Click="RemoveTitleLockRuleButton_Click"
+                                                            ToolTip="移除标题锁规则">
+                                                        <Path Data="{StaticResource IconTrash}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="14" Height="14" Stretch="Uniform"/>
+                                                    </Button>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- PAGE 1.5: Dual-Engine Web Guard (Privacy Lock + Hard Blocklist) -->
+            <Grid x:Name="WebPage" Grid.Row="0" Visibility="Hidden" Margin="28,24,28,16">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Margin="0,0,0,16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="网页守卫" FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                            <Border CornerRadius="10" Background="{StaticResource BgSurfaceElevated}" Padding="9,3" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="WebSummaryBadgeText" Text="共 0 条规则" FontSize="11.5" Foreground="{StaticResource TextSecondary}"/>
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Text="双引擎管控：免插件网页隐私锁（支持无痕）+ Chrome/Edge/Firefox 官方底层强力屏蔽" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Click="AddWebRuleButton_Click" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconPlus}" Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,7,0"/>
+                            <TextBlock Text="添加网站规则" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- Web Guard Controls Card -->
+                <Border Grid.Row="1" Style="{StaticResource Card}" Padding="16,14" Margin="0,0,0,14">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="启用网页监控与屏蔽总开关" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                <Border x:Name="WebPolicyBadge" CornerRadius="8" Background="{StaticResource BgSurfaceElevated}" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="WebPolicyStatusText" Text="策略同步就绪" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </Border>
+                            </StackPanel>
+                            <CheckBox x:Name="WebGuardEnabledCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
+                        </Grid>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="22"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="记录网页访问审计日志（DPAPI 加密）" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                            <CheckBox x:Name="EnableWebAuditCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
+                            <TextBlock Grid.Column="3" Text="为硬屏蔽启用 hosts 域名兜底" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                            <CheckBox x:Name="UseHostsFallbackCheckBox" Grid.Column="4" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Web Rules Empty State -->
+                <Border x:Name="WebEmptyStatePanel" Grid.Row="2" Style="{StaticResource Card}" Visibility="Collapsed">
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="400">
+                        <Border Width="52" Height="52" CornerRadius="14" Background="{StaticResource BgSurfaceElevated}" HorizontalAlignment="Center" Margin="0,0,0,14">
+                            <Path Data="{StaticResource IconGlobe}" Stroke="#60A5FA" StrokeThickness="1.7" Width="24" Height="24" Stretch="Uniform"/>
+                        </Border>
+                        <TextBlock Text="暂无网页隐私锁或屏蔽规则" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" HorizontalAlignment="Center"/>
+                        <TextBlock Text="添加邮箱、网盘、财务后台等敏感域名启用「网页隐私锁」（访问时弹密码/Hello）；或添加娱乐/危险网站启用「强力屏蔽」（官方底层零闪屏阻断）。"
+                                   FontSize="12" Foreground="{StaticResource TextSecondary}" TextAlignment="Center" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,18"/>
+                        <Button Style="{StaticResource PrimaryButton}" Click="AddWebRuleButton_Click" HorizontalAlignment="Center" Padding="16,9">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="{StaticResource IconPlus}" Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,7,0"/>
+                                <TextBlock Text="添加第一条网站规则"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Border>
+
+                <!-- Web Rules List -->
+                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                    <ItemsControl x:Name="WebRulesItemsControl">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{StaticResource BgSurface}"
+                                        BorderBrush="{StaticResource BorderSubtle}"
+                                        BorderThickness="1"
+                                        CornerRadius="11"
+                                        Padding="15,12"
+                                        Margin="0,0,0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Border CornerRadius="6" Padding="7,2" Margin="0,0,8,0" VerticalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#172554"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsHardBlock}" Value="True">
+                                                                    <Setter Property="Background" Value="{StaticResource DangerBg}"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding ModeBadgeText}" FontSize="10.5" FontWeight="SemiBold">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="#93C5FD"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsHardBlock}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{StaticResource DangerFg}"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Border>
+                                                <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding Pattern}" FontSize="12" Foreground="#93C5FD" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding DetailSummaryText}" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,4,0,0"/>
+                                        </StackPanel>
+
+                                        <Border Grid.Column="1" CornerRadius="10" Padding="9,3" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="{StaticResource BgSurfaceElevated}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsTemporarilyAllowed}" Value="True">
+                                                            <Setter Property="Background" Value="{StaticResource WarnBg}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock Text="{Binding StatusBadgeText}" FontSize="11" FontWeight="SemiBold">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsTemporarilyAllowed}" Value="True">
+                                                                <Setter Property="Foreground" Value="{StaticResource WarnFg}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Border>
+
+                                        <CheckBox Grid.Column="2"
+                                                  Style="{StaticResource ToggleSwitch}"
+                                                  IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                  Click="WebRuleEnabledCheckBox_Click"
+                                                  Margin="0,0,10,0"/>
+
+                                        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Content="临时放行10分"
+                                                    Tag="{Binding}"
+                                                    Click="TempAllowWebRuleButton_Click"
+                                                    Margin="0,0,6,0"
+                                                    Padding="9,5"
+                                                    FontSize="11.5">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsHardBlock}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                            <Button Style="{StaticResource GhostButton}" Tag="{Binding}" Click="EditWebRuleButton_Click" ToolTip="编辑网站规则" Margin="0,0,4,0">
+                                                <Path Data="{StaticResource IconSliders}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="14" Height="14" Stretch="Uniform"/>
+                                            </Button>
+                                            <Button Style="{StaticResource DangerGhostButton}" Tag="{Binding}" Click="RemoveWebRuleButton_Click" ToolTip="删除网站规则">
+                                                <Path Data="{StaticResource IconTrash}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="14" Height="14" Stretch="Uniform"/>
                                             </Button>
                                         </StackPanel>
                                     </Grid>
@@ -603,10 +873,86 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
                                     <TextBlock Text="开机自动启动并静默后台保护" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="管理员模式下自动使用免 UAC 计划任务静默拉起" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="AutoStartHintText" Text="管理员模式下自动使用免 UAC 计划任务静默拉起" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="StartWithWindowsCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="StartWithWindowsCheckBox_Click"/>
                             </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Card 4: Scheduled Guarding (Time Window) -->
+                    <Border Style="{StaticResource Card}" Margin="0,16,0,16">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="{StaticResource IconClock}" Stroke="#60A5FA" StrokeThickness="1.7" Width="15" Height="15" Stretch="Uniform" Margin="0,0,8,0"/>
+                                    <TextBlock Text="定时守护日程（分时段自动开启）" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                    <Border x:Name="ScheduleStatusBadge" CornerRadius="8" Background="{StaticResource BgSurfaceElevated}" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ScheduleStatusText" Text="全天候生效" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                    </Border>
+                                </StackPanel>
+                                <CheckBox x:Name="EnableScheduleCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="ScheduleSetting_Changed"/>
+                            </Grid>
+
+                            <TextBlock Text="关闭时 7×24 全天候守护；开启后仅在设定的星期与时间段内自动锁屏并激活网页屏蔽，支持跨午夜时段（如 22:00 - 07:00）。"
+                                       FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+                            <StackPanel x:Name="ScheduleDetailPanel">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                    <TextBlock Text="生效星期：" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <CheckBox x:Name="DayMonCheck" Content="一" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DayTueCheck" Content="二" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DayWedCheck" Content="三" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DayThuCheck" Content="四" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DayFriCheck" Content="五" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DaySatCheck" Content="六" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DaySunCheck" Content="日" Foreground="{StaticResource TextPrimary}" Click="ScheduleSetting_Changed"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="守护时段：" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <ComboBox x:Name="ScheduleStartHourCombo" Width="64" Style="{StaticResource DarkComboBox}" SelectionChanged="ScheduleCombo_SelectionChanged"/>
+                                    <TextBlock Text=":" FontSize="14" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="5,0"/>
+                                    <ComboBox x:Name="ScheduleStartMinCombo" Width="64" Style="{StaticResource DarkComboBox}" SelectionChanged="ScheduleCombo_SelectionChanged"/>
+                                    <TextBlock Text="至" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="12,0"/>
+                                    <ComboBox x:Name="ScheduleEndHourCombo" Width="64" Style="{StaticResource DarkComboBox}" SelectionChanged="ScheduleCombo_SelectionChanged"/>
+                                    <TextBlock Text=":" FontSize="14" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="5,0"/>
+                                    <ComboBox x:Name="ScheduleEndMinCombo" Width="64" Style="{StaticResource DarkComboBox}" SelectionChanged="ScheduleCombo_SelectionChanged"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Card 5: Portable Encrypted Backup & Update Check -->
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="配置迁移与版本更新" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
+                            <TextBlock Text="支持将受保护应用、网页规则与日程策略加密导出为 .aplk 文件跨电脑迁移（AES-256-GCM 独立口令加密）；或只读检查 GitHub 最新版本。"
+                                       FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" LineHeight="18" Margin="0,0,0,14"/>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Style="{StaticResource SecondaryButton}" Click="ExportBackupButton_Click" Margin="0,0,10,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="{StaticResource IconUpload}" Stroke="#60A5FA" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                        <TextBlock Text="加密导出 (.aplk)"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Style="{StaticResource SecondaryButton}" Click="ImportBackupButton_Click" Margin="0,0,10,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="{StaticResource IconDownload}" Stroke="#34D399" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                        <TextBlock Text="加密导入 (.aplk)"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="CheckUpdateButton" Style="{StaticResource SecondaryButton}" Click="CheckUpdateButton_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="{StaticResource IconRefresh}" Stroke="{StaticResource TextPrimary}" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                        <TextBlock x:Name="CheckUpdateButtonLabel" Text="检查 GitHub 新版本"/>
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -944,7 +1290,7 @@
                                Foreground="{StaticResource TextSecondary}"
                                TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Column="1"
-                               Text="AppPrivacyLock v1.1.2"
+                               Text="AppPrivacyLock v1.2.0"
                                FontSize="11"
                                Foreground="{StaticResource TextMuted}"
                                Margin="12,0,0,0"/>

@@ -26,6 +26,7 @@ public static class SystemGuardianService
         "AppPrivacyLock");
 
     private static readonly object StateLock = new();
+    private const int MaxPipeLineChars = 512 * 1024;
     private static IntPtr _statusHandle;
     private static ServiceNative.SERVICE_STATUS _serviceStatus;
     private static ServiceNative.HandlerExCallback? _handlerDelegate;
@@ -33,8 +34,8 @@ public static class SystemGuardianService
 
     private static bool _pausedByAuth;
     private static uint? _authorizedExitSessionId;
-    private static DateTime _restartGraceUntilUtc = DateTime.MinValue;
-    private static DateTime _lastLaunchAttemptUtc = DateTime.MinValue;
+    private static long _restartGraceUntilTicks;
+    private static long _lastLaunchAttemptTicks;
 
     public static int RunAsWindowsService()
     {
@@ -66,14 +67,7 @@ public static class SystemGuardianService
         };
         ServiceNative.SetServiceStatus(_statusHandle, ref _serviceStatus);
 
-        try
-        {
-            Directory.CreateDirectory(ProgramDataBackupDir);
-        }
-        catch
-        {
-            // Ignore
-        }
+        EnsureSecureBackupDirectory();
 
         _stopCts = new CancellationTokenSource();
         var token = _stopCts.Token;
@@ -149,7 +143,7 @@ public static class SystemGuardianService
     private static void RunDesktopGuardianLoop(CancellationToken token)
     {
         // Brief initial grace period after service start so interactive installer launch finishes cleanly first
-        DateTime initialGraceUntilUtc = DateTime.UtcNow.AddSeconds(4);
+        long initialGraceUntilTicks = Environment.TickCount64 + 4000;
 
         while (!token.IsCancellationRequested)
         {
@@ -159,7 +153,8 @@ public static class SystemGuardianService
                 if (token.IsCancellationRequested)
                     break;
 
-                if (DateTime.UtcNow < initialGraceUntilUtc)
+                long nowTicks = Environment.TickCount64;
+                if (nowTicks < initialGraceUntilTicks)
                     continue;
 
                 uint activeSession = ServiceNative.WTSGetActiveConsoleSessionId();
@@ -169,9 +164,9 @@ public static class SystemGuardianService
                 bool shouldGuard;
                 lock (StateLock)
                 {
-                    bool inGrace = DateTime.UtcNow < _restartGraceUntilUtc;
+                    bool inGrace = nowTicks < _restartGraceUntilTicks;
                     bool exitedThisSession = _authorizedExitSessionId == activeSession;
-                    bool tooSoon = (DateTime.UtcNow - _lastLaunchAttemptUtc).TotalSeconds < 2.0;
+                    bool tooSoon = (nowTicks - _lastLaunchAttemptTicks) < 2000;
                     shouldGuard = !_pausedByAuth && !exitedThisSession && !inGrace && !tooSoon;
                 }
 
@@ -182,7 +177,7 @@ public static class SystemGuardianService
                 {
                     lock (StateLock)
                     {
-                        _lastLaunchAttemptUtc = DateTime.UtcNow;
+                        _lastLaunchAttemptTicks = Environment.TickCount64;
                     }
                     TryLaunchDesktopAppInSession(activeSession);
                 }
@@ -197,15 +192,28 @@ public static class SystemGuardianService
     private static bool IsDesktopAppRunningInSession(int sessionId)
     {
         int selfPid = Environment.ProcessId;
+        string? selfPath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(selfPath))
+            return true;
+
+        string procName = Path.GetFileNameWithoutExtension(selfPath);
         try
         {
-            var procs = Process.GetProcessesByName("AppPrivacyLock");
+            var procs = Process.GetProcessesByName(procName);
             try
             {
                 foreach (var p in procs)
                 {
-                    if (p.Id != selfPid && p.SessionId == sessionId)
+                    if (p.Id == selfPid || p.SessionId != sessionId)
+                        continue;
+
+                    // Verify exact executable image path so a renamed dummy binary cannot spoof liveness
+                    string? path = Win32.TryGetProcessPath((uint)p.Id);
+                    if (!string.IsNullOrWhiteSpace(path) &&
+                        string.Equals(path, selfPath, StringComparison.OrdinalIgnoreCase))
+                    {
                         return true;
+                    }
                 }
                 return false;
             }
@@ -346,7 +354,7 @@ public static class SystemGuardianService
                 using var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
                 using var writer = new StreamWriter(pipe, Encoding.UTF8, bufferSize: 4096, leaveOpen: true) { AutoFlush = true };
 
-                string? line = reader.ReadLine();
+                string? line = ReadBoundedLine(reader, MaxPipeLineChars);
                 if (string.IsNullOrWhiteSpace(line))
                     return;
 
@@ -357,7 +365,10 @@ public static class SystemGuardianService
                     return;
                 }
 
-                string response = ProcessAuthorizedCommand(line, clientSessionId);
+                // Derive authentic caller SID via server-side pipe impersonation (never trust client-supplied SID)
+                string callerSid = TryGetImpersonatedClientSid(pipe);
+
+                string response = ProcessAuthorizedCommand(line, clientSessionId, callerSid);
                 writer.WriteLine(response);
             }
             catch
@@ -365,6 +376,43 @@ public static class SystemGuardianService
                 // Ignore broken pipe
             }
         }
+    }
+
+    private static string? ReadBoundedLine(StreamReader reader, int maxChars)
+    {
+        var sb = new StringBuilder();
+        while (sb.Length < maxChars)
+        {
+            int ch = reader.Read();
+            if (ch == -1)
+                break;
+            if (ch == '\n')
+                break;
+            if (ch != '\r')
+                sb.Append((char)ch);
+        }
+        return sb.Length > 0 ? sb.ToString() : null;
+    }
+
+    private static string TryGetImpersonatedClientSid(NamedPipeServerStream pipe)
+    {
+        string sid = "default";
+        try
+        {
+            pipe.RunAsClient(() =>
+            {
+                string? val = WindowsIdentity.GetCurrent().User?.Value;
+                if (!string.IsNullOrWhiteSpace(val))
+                {
+                    sid = val;
+                }
+            });
+        }
+        catch
+        {
+            // Fallback to default if impersonation level is restricted
+        }
+        return sid;
     }
 
     private static bool IsCallerTrustedBinary(NamedPipeServerStream pipe, out uint clientSessionId)
@@ -394,7 +442,7 @@ public static class SystemGuardianService
         }
     }
 
-    private static string ProcessAuthorizedCommand(string line, uint clientSessionId)
+    private static string ProcessAuthorizedCommand(string line, uint clientSessionId, string callerSid)
     {
         if (line == "PING")
             return "PONG|RUNNING";
@@ -405,7 +453,7 @@ public static class SystemGuardianService
             {
                 _pausedByAuth = false;
                 _authorizedExitSessionId = null;
-                _restartGraceUntilUtc = DateTime.MinValue;
+                _restartGraceUntilTicks = 0;
             }
             return "OK";
         }
@@ -428,7 +476,7 @@ public static class SystemGuardianService
             {
                 if (graceSec > 0)
                 {
-                    _restartGraceUntilUtc = DateTime.UtcNow.AddSeconds(Math.Min(graceSec, 60));
+                    _restartGraceUntilTicks = Environment.TickCount64 + Math.Min(graceSec, 120) * 1000L;
                 }
                 else
                 {
@@ -440,14 +488,21 @@ public static class SystemGuardianService
 
         if (line.StartsWith("SYNC_BACKUP|", StringComparison.Ordinal))
         {
-            string[] parts = line.Split('|', 3);
-            if (parts.Length == 3 && !string.IsNullOrWhiteSpace(parts[1]) && !string.IsNullOrWhiteSpace(parts[2]))
+            // Accept both new "SYNC_BACKUP|<b64>" and legacy "SYNC_BACKUP|<ignoredSid>|<b64>"
+            string rest = line["SYNC_BACKUP|".Length..];
+            int sep = rest.IndexOf('|');
+            string b64 = sep >= 0 ? rest[(sep + 1)..] : rest;
+
+            if (!string.IsNullOrWhiteSpace(b64))
             {
                 try
                 {
-                    byte[] data = Convert.FromBase64String(parts[2]);
-                    string path = GetBackupFilePath(parts[1]);
-                    Directory.CreateDirectory(ProgramDataBackupDir);
+                    byte[] data = Convert.FromBase64String(b64);
+                    if (data.Length > 384 * 1024)
+                        return "ERR|PAYLOAD_TOO_LARGE";
+
+                    EnsureSecureBackupDirectory();
+                    string path = GetBackupFilePath(callerSid);
                     File.WriteAllBytes(path, data);
                     return "OK";
                 }
@@ -459,12 +514,11 @@ public static class SystemGuardianService
             return "ERR|INVALID_ARGS";
         }
 
-        if (line.StartsWith("GET_BACKUP|", StringComparison.Ordinal))
+        if (line == "GET_BACKUP" || line.StartsWith("GET_BACKUP|", StringComparison.Ordinal))
         {
-            string sid = line["GET_BACKUP|".Length..];
             try
             {
-                string path = GetBackupFilePath(sid);
+                string path = GetBackupFilePath(callerSid);
                 if (File.Exists(path))
                 {
                     byte[] data = File.ReadAllBytes(path);
@@ -478,7 +532,53 @@ public static class SystemGuardianService
             return "NONE";
         }
 
+        if (line.StartsWith("SYNC_WEB_POLICY|", StringComparison.Ordinal))
+        {
+            string b64 = line["SYNC_WEB_POLICY|".Length..];
+            if (string.IsNullOrWhiteSpace(b64))
+                return "ERR|INVALID_ARGS";
+
+            try
+            {
+                string json = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+                return WebPolicyService.ApplyFromJsonPayload(json, out _)
+                    ? "OK"
+                    : "ERR|POLICY_APPLY_FAILED";
+            }
+            catch
+            {
+                return "ERR|POLICY_PARSE_FAILED";
+            }
+        }
+
         return "ERR|UNKNOWN_CMD";
+    }
+
+    private static void EnsureSecureBackupDirectory()
+    {
+        try
+        {
+            var dirInfo = Directory.CreateDirectory(ProgramDataBackupDir);
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            dirInfo.SetAccessControl(security);
+        }
+        catch
+        {
+            // Keep service functional even if ACL update is restricted
+        }
     }
 
     private static string GetBackupFilePath(string rawSid)

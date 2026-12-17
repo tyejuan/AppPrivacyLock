@@ -21,13 +21,15 @@ public class AppGuardService : IDisposable
 
     private sealed record SavedLayerState(bool HadLayeredStyle, uint ColorKey, byte Alpha, uint Flags);
 
-    private readonly Dictionary<uint, (string ProcessName, string? ExePath, DateTime CachedAt)> _processCache = new();
-    private static readonly TimeSpan ProcessCacheTtl = TimeSpan.FromSeconds(10);
-    private readonly Dictionary<string, DateTime> _unlockedAt = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, DateTime> _lastForegroundAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<uint, (string ProcessName, string? ExePath, long CachedAtTicks)> _processCache = new();
+    private const long ProcessCacheTtlMs = 10_000;
+    private readonly Dictionary<string, long> _unlockedAtTicks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _lastForegroundAtTicks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<IntPtr, LockOverlayWindow> _overlays = new();
     private readonly HashSet<IntPtr> _disabledWindows = new();
     private readonly Dictionary<IntPtr, SavedLayerState> _cloakedWindows = new();
+    private readonly Dictionary<string, ProtectedAppItem> _titleRuleVirtualItems = new(StringComparer.OrdinalIgnoreCase);
+    private bool _lastScheduleActive = true;
 
     private readonly DispatcherTimer _maintenanceTimer;
     private readonly DispatcherTimer _overlaySyncTimer;
@@ -93,7 +95,7 @@ public class AppGuardService : IDisposable
         AddHook(Win32.EVENT_SYSTEM_FOREGROUND, Win32.EVENT_SYSTEM_FOREGROUND, flags);
         AddHook(Win32.EVENT_SYSTEM_MINIMIZESTART, Win32.EVENT_SYSTEM_MINIMIZEEND, flags);
         AddHook(Win32.EVENT_OBJECT_CREATE, Win32.EVENT_OBJECT_HIDE, flags);
-        AddHook(Win32.EVENT_OBJECT_LOCATIONCHANGE, Win32.EVENT_OBJECT_LOCATIONCHANGE, flags);
+        AddHook(Win32.EVENT_OBJECT_LOCATIONCHANGE, Win32.EVENT_OBJECT_NAMECHANGE, flags);
 
         SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
 
@@ -117,21 +119,34 @@ public class AppGuardService : IDisposable
         }
     }
 
+    public bool IsGuardEffectivelyActiveNow()
+    {
+        if (!_configService.Config.ProtectionEnabled)
+            return false;
+
+        var sched = _configService.Config.GlobalSchedule;
+        return sched == null || sched.IsActiveAt(DateTime.Now);
+    }
+
     public void LockAllApps(string reason = "手动锁定全部应用")
     {
-        _unlockedAt.Clear();
-        _lastForegroundAt.Clear();
+        _unlockedAtTicks.Clear();
+        _lastForegroundAtTicks.Clear();
 
         foreach (var app in _configService.Config.ProtectedApps)
         {
             app.IsUnlocked = false;
+        }
+        foreach (var item in _titleRuleVirtualItems.Values)
+        {
+            item.IsUnlocked = false;
         }
         _taskManagerGuardItem.IsUnlocked = false;
 
         LockStatesChanged?.Invoke();
         Log(reason);
 
-        if (_configService.Config.ProtectionEnabled)
+        if (IsGuardEffectivelyActiveNow())
         {
             EnforceCurrentWindows();
         }
@@ -140,14 +155,14 @@ public class AppGuardService : IDisposable
     public void LockApp(ProtectedAppItem app, string? reason = null)
     {
         string key = app.NormalizedKey;
-        _unlockedAt.Remove(key);
-        _lastForegroundAt.Remove(key);
+        _unlockedAtTicks.Remove(key);
+        _lastForegroundAtTicks.Remove(key);
         app.IsUnlocked = false;
 
         LockStatesChanged?.Invoke();
         Log(reason ?? $"已锁定 {app.DisplayName}");
 
-        if (_configService.Config.ProtectionEnabled && app.IsEnabled)
+        if (IsGuardEffectivelyActiveNow() && app.IsEnabled)
         {
             EnforceAppWindows(app, promptIfForeground: false);
         }
@@ -164,11 +179,15 @@ public class AppGuardService : IDisposable
 
     public void RefreshProtectionMode()
     {
-        if (!_configService.Config.ProtectionEnabled)
+        SyncTitleRuleVirtualItems();
+
+        if (!IsGuardEffectivelyActiveNow())
         {
             ClearAllOverlaysAndRestoreInput();
             UncloakAllWindows(includeRecoverySweep: true);
-            Log("全局隐私保护已暂停");
+            Log(_configService.Config.ProtectionEnabled
+                ? "当前处于非定时守护时段，已自动放行窗口"
+                : "全局隐私保护已暂停");
             return;
         }
 
@@ -210,12 +229,19 @@ public class AppGuardService : IDisposable
 
     public void EnforceCurrentWindows()
     {
-        if (!_configService.Config.ProtectionEnabled)
+        if (!IsGuardEffectivelyActiveNow())
             return;
+
+        SyncTitleRuleVirtualItems();
 
         foreach (var app in _configService.Config.ProtectedApps.Where(a => a.IsEnabled && !a.IsUnlocked))
         {
             EnforceAppWindows(app, promptIfForeground: false);
+        }
+
+        foreach (var titleItem in _titleRuleVirtualItems.Values.Where(a => a.IsEnabled && !a.IsUnlocked))
+        {
+            EnforceAppWindows(titleItem, promptIfForeground: false);
         }
 
         if (_configService.Config.ProtectTaskManager && !_taskManagerGuardItem.IsUnlocked)
@@ -276,7 +302,7 @@ public class AppGuardService : IDisposable
             return;
         }
 
-        if (!_configService.Config.ProtectionEnabled)
+        if (!IsGuardEffectivelyActiveNow())
             return;
 
         // Early zero-flash cloak on newly created top-level windows of locked apps BEFORE their first paint
@@ -328,8 +354,11 @@ public class AppGuardService : IDisposable
             return;
         }
 
-        // Foreground, Show, or Restore from Minimize
-        if (eventType is Win32.EVENT_SYSTEM_FOREGROUND or Win32.EVENT_SYSTEM_MINIMIZEEND or Win32.EVENT_OBJECT_SHOW)
+        // Foreground, Show, Title Change, or Restore from Minimize
+        if (eventType is Win32.EVENT_SYSTEM_FOREGROUND
+            or Win32.EVENT_SYSTEM_MINIMIZEEND
+            or Win32.EVENT_OBJECT_SHOW
+            or Win32.EVENT_OBJECT_NAMECHANGE)
         {
             if (!Win32.IsStandardTopLevelWindow(hwnd) || Win32.IsIconic(hwnd))
                 return;
@@ -337,22 +366,24 @@ public class AppGuardService : IDisposable
             string key = matchedApp.NormalizedKey;
             if (matchedApp.IsUnlocked)
             {
-                _lastForegroundAt[key] = DateTime.Now;
+                _lastForegroundAtTicks[key] = Environment.TickCount64;
                 return;
             }
 
             if (GetEffectiveLockMode(matchedApp) == LockMode.MinimizeIntercept)
             {
+                bool wasForeground = Win32.GetForegroundWindow() == hwnd;
                 CloakWindowTransparent(hwnd);
                 Win32.ShowWindowAsync(hwnd, Win32.SW_MINIMIZE);
-                if (eventType is Win32.EVENT_SYSTEM_FOREGROUND or Win32.EVENT_SYSTEM_MINIMIZEEND)
+                if (eventType is Win32.EVENT_SYSTEM_FOREGROUND or Win32.EVENT_SYSTEM_MINIMIZEEND ||
+                    (eventType == Win32.EVENT_OBJECT_SHOW && wasForeground))
                 {
                     RequestUnlockForApp(matchedApp, hwnd);
                 }
             }
             else
             {
-                EnsureOverlayForWindow(matchedApp, hwnd, bringAbove: true);
+                EnsureOverlayForWindow(matchedApp, hwnd, bringAbove: Win32.GetForegroundWindow() == hwnd);
             }
         }
     }
@@ -387,7 +418,11 @@ public class AppGuardService : IDisposable
     {
         string key = app.NormalizedKey;
         if (_activePromptAppKey != null)
+        {
+            // If unlock dialog is already open but buried behind another window, bring it back to foreground
+            _dispatcher.BeginInvoke(() => _reusableUnlockWindow?.BringExistingToFront());
             return;
+        }
 
         _activePromptAppKey = key;
         Log($"已拦截 {app.DisplayName}，等待身份验证...");
@@ -435,9 +470,10 @@ public class AppGuardService : IDisposable
     private void UnlockApp(ProtectedAppItem app, IntPtr targetHwnd)
     {
         string key = app.NormalizedKey;
+        long nowTicks = Environment.TickCount64;
         app.IsUnlocked = true;
-        _unlockedAt[key] = DateTime.Now;
-        _lastForegroundAt[key] = DateTime.Now;
+        _unlockedAtTicks[key] = nowTicks;
+        _lastForegroundAtTicks[key] = nowTicks;
 
         RemoveOverlaysForApp(app);
         UncloakWindowsForApp(app);
@@ -619,6 +655,7 @@ public class AppGuardService : IDisposable
                 if (Win32.IsWindow(target))
                 {
                     Win32.EnableWindow(target, true);
+                    _disabledWindows.Remove(target);
                     Win32.ShowWindow(target, Win32.SW_MINIMIZE);
                 }
                 if (_overlays.TryGetValue(target, out var ov))
@@ -689,13 +726,16 @@ public class AppGuardService : IDisposable
 
     private void OverlaySyncTimer_Tick(object? sender, EventArgs e)
     {
-        if (_isDisposed || !_configService.Config.ProtectionEnabled)
+        if (_isDisposed || !IsGuardEffectivelyActiveNow())
             return;
 
         // Collect all currently locked apps whose effective mode is BlurOverlay
         var overlayApps = _configService.Config.ProtectedApps
             .Where(a => a.IsEnabled && !a.IsUnlocked && GetEffectiveLockMode(a) == LockMode.BlurOverlay)
             .ToList();
+
+        overlayApps.AddRange(_titleRuleVirtualItems.Values
+            .Where(a => a.IsEnabled && !a.IsUnlocked && GetEffectiveLockMode(a) == LockMode.BlurOverlay));
 
         if (_configService.Config.ProtectTaskManager &&
             !_taskManagerGuardItem.IsUnlocked &&
@@ -752,15 +792,36 @@ public class AppGuardService : IDisposable
 
     private void MaintenanceTimer_Tick(object? sender, EventArgs e)
     {
-        if (_isDisposed || !_configService.Config.ProtectionEnabled)
+        if (_isDisposed)
             return;
 
-        DateTime now = DateTime.Now;
+        // Prune dead HWNDs from _cloakedWindows so dictionary never leaks stale handles
+        foreach (IntPtr staleHwnd in _cloakedWindows.Keys.Where(h => !Win32.IsWindow(h)).ToList())
+        {
+            _cloakedWindows.Remove(staleHwnd);
+        }
+
+        // Detect GlobalSchedule transitions (entering / leaving active schedule window)
+        bool activeNow = IsGuardEffectivelyActiveNow();
+        if (activeNow != _lastScheduleActive)
+        {
+            _lastScheduleActive = activeNow;
+            RefreshProtectionMode();
+            LockStatesChanged?.Invoke();
+            return;
+        }
+
+        if (!activeNow)
+            return;
+
+        SyncTitleRuleVirtualItems();
+
+        long nowTicks = Environment.TickCount64;
         IntPtr fg = Win32.GetForegroundWindow();
         var fgApp = fg != IntPtr.Zero ? FindMatchingProtectedApp(fg) : null;
         if (fgApp != null && fgApp.IsUnlocked)
         {
-            _lastForegroundAt[fgApp.NormalizedKey] = now;
+            _lastForegroundAtTicks[fgApp.NormalizedKey] = nowTicks;
         }
 
         TimeSpan systemIdle = Win32.GetSystemIdleTime();
@@ -768,6 +829,8 @@ public class AppGuardService : IDisposable
         var unlockedApps = _configService.Config.ProtectedApps
             .Where(a => a.IsEnabled && a.IsUnlocked)
             .ToList();
+
+        unlockedApps.AddRange(_titleRuleVirtualItems.Values.Where(a => a.IsEnabled && a.IsUnlocked));
 
         if (_configService.Config.ProtectTaskManager && _taskManagerGuardItem.IsUnlocked)
         {
@@ -777,10 +840,10 @@ public class AppGuardService : IDisposable
         foreach (var app in unlockedApps)
         {
             string key = app.NormalizedKey;
-            DateTime unlockedTime = _unlockedAt.GetValueOrDefault(key, now);
+            long unlockedTick = _unlockedAtTicks.GetValueOrDefault(key, nowTicks);
 
-            // Give a 3-second grace window after unlocking so restoring doesn't re-trigger relock
-            if ((now - unlockedTime).TotalSeconds < 3)
+            // Give a 3-second monotonic grace window after unlocking so restoring doesn't re-trigger relock
+            if (nowTicks - unlockedTick < 3000)
                 continue;
 
             // 1. Relock on minimize or hide-to-tray (per-app override or global default)
@@ -799,12 +862,12 @@ public class AppGuardService : IDisposable
                 }
             }
 
-            // 2. Relock after timeout (per-app override or global default)
+            // 2. Relock after timeout (monotonic clock immune to system time adjustments)
             int relockSeconds = GetEffectiveAutoRelockSeconds(app);
             if (relockSeconds > 0)
             {
-                DateTime lastActive = _lastForegroundAt.GetValueOrDefault(key, unlockedTime);
-                bool awayTooLong = (now - lastActive).TotalSeconds >= relockSeconds;
+                long lastActiveTick = _lastForegroundAtTicks.GetValueOrDefault(key, unlockedTick);
+                bool awayTooLong = (nowTicks - lastActiveTick) >= relockSeconds * 1000L;
                 bool idleTooLong = systemIdle.TotalSeconds >= relockSeconds;
 
                 if (awayTooLong || idleTooLong)
@@ -812,6 +875,42 @@ public class AppGuardService : IDisposable
                     LockApp(app, $"{app.DisplayName} 超时未操作，已自动重新上锁");
                 }
             }
+        }
+    }
+
+    private void SyncTitleRuleVirtualItems()
+    {
+        var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in _configService.Config.TitleLockRules)
+        {
+            if (string.IsNullOrWhiteSpace(rule.TitleKeyword))
+                continue;
+
+            activeIds.Add(rule.Id);
+            if (!_titleRuleVirtualItems.TryGetValue(rule.Id, out var item))
+            {
+                item = new ProtectedAppItem
+                {
+                    Id = $"__title_{rule.Id}",
+                    ProcessName = $"__title_{rule.Id}"
+                };
+                _titleRuleVirtualItems[rule.Id] = item;
+            }
+
+            item.DisplayName = string.IsNullOrWhiteSpace(rule.Name)
+                ? $"标题锁：{rule.TitleKeyword}"
+                : $"标题锁：{rule.Name}";
+            item.IsEnabled = rule.IsEnabled;
+            item.CustomLockMode = rule.LockMode;
+            item.CustomAutoRelockSeconds = rule.AutoRelockSeconds;
+        }
+
+        foreach (string removedId in _titleRuleVirtualItems.Keys.Where(id => !activeIds.Contains(id)).ToList())
+        {
+            var removed = _titleRuleVirtualItems[removedId];
+            RemoveOverlaysForApp(removed);
+            UncloakWindowsForApp(removed);
+            _titleRuleVirtualItems.Remove(removedId);
         }
     }
 
@@ -833,8 +932,8 @@ public class AppGuardService : IDisposable
         if (pid == 0 || pid == Environment.ProcessId)
             return null;
 
-        DateTime now = DateTime.UtcNow;
-        if (!_processCache.TryGetValue(pid, out var info) || (now - info.CachedAt) > ProcessCacheTtl)
+        long nowTicks = Environment.TickCount64;
+        if (!_processCache.TryGetValue(pid, out var info) || (nowTicks - info.CachedAtTicks) > ProcessCacheTtlMs)
         {
             string? exePath = Win32.TryGetProcessPath(pid);
             string procName = !string.IsNullOrWhiteSpace(exePath)
@@ -844,7 +943,7 @@ public class AppGuardService : IDisposable
             if (string.IsNullOrWhiteSpace(procName))
                 return null;
 
-            info = (procName, exePath, now);
+            info = (procName, exePath, nowTicks);
             if (_processCache.Count > 512)
                 _processCache.Clear();
             _processCache[pid] = info;
@@ -862,6 +961,33 @@ public class AppGuardService : IDisposable
                 string.Equals(app.ProcessName, info.ProcessName, StringComparison.OrdinalIgnoreCase))
             {
                 return app;
+            }
+        }
+
+        // Match Window Title Keyword Lock rules (only if any active rules exist)
+        if (_configService.Config.TitleLockRules.Count > 0)
+        {
+            string? title = null;
+            foreach (var rule in _configService.Config.TitleLockRules)
+            {
+                if (!rule.IsEnabled || string.IsNullOrWhiteSpace(rule.TitleKeyword))
+                    continue;
+
+                if (!string.IsNullOrWhiteSpace(rule.ProcessFilter) &&
+                    !string.Equals(rule.ProcessFilter.Trim(), info.ProcessName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                title ??= Win32.GetWindowTitle(hwnd);
+                if (!string.IsNullOrWhiteSpace(title) &&
+                    title.Contains(rule.TitleKeyword.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_titleRuleVirtualItems.TryGetValue(rule.Id, out var virtualItem))
+                    {
+                        return virtualItem;
+                    }
+                }
             }
         }
 

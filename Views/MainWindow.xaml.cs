@@ -45,10 +45,13 @@ public partial class MainWindow : Window
     private readonly WindowsHelloService _helloService;
     private readonly ProcessCatalogService _catalogService;
     private readonly AppGuardService _guardService;
+    private readonly WebGuardService _webGuardService;
     private readonly WatchdogService _watchdogService;
     private readonly AuditLogService _auditLogService;
 
     private readonly ObservableCollection<ProtectedAppItem> _appsCollection;
+    private readonly ObservableCollection<WebGuardRule> _webRulesCollection;
+    private readonly ObservableCollection<TitleLockRule> _titleRulesCollection;
     private readonly ObservableCollection<AuditLogEntry> _auditCollection = new();
     private Forms.NotifyIcon? _trayIcon;
     private Icon? _trayActiveIcon;
@@ -66,6 +69,7 @@ public partial class MainWindow : Window
         WindowsHelloService helloService,
         ProcessCatalogService catalogService,
         AppGuardService guardService,
+        WebGuardService webGuardService,
         WatchdogService watchdogService,
         AuditLogService auditLogService)
     {
@@ -75,16 +79,29 @@ public partial class MainWindow : Window
         _helloService = helloService;
         _catalogService = catalogService;
         _guardService = guardService;
+        _webGuardService = webGuardService;
         _watchdogService = watchdogService;
         _auditLogService = auditLogService;
 
         _appsCollection = new ObservableCollection<ProtectedAppItem>(_configService.Config.ProtectedApps);
+        _webRulesCollection = new ObservableCollection<WebGuardRule>(_configService.Config.WebRules);
+        _titleRulesCollection = new ObservableCollection<TitleLockRule>(_configService.Config.TitleLockRules);
         ProtectedAppsItemsControl.ItemsSource = _appsCollection;
+        WebRulesItemsControl.ItemsSource = _webRulesCollection;
+        TitleLockRulesItemsControl.ItemsSource = _titleRulesCollection;
         AuditLogListView.ItemsSource = _auditCollection;
+
+        InitializeScheduleCombos();
 
         _guardService.StatusLogged += msg => Dispatcher.BeginInvoke(() => LogStatusText.Text = msg);
         _guardService.LockStatesChanged += () => Dispatcher.BeginInvoke(RefreshUIState);
-        _guardService.SessionLocked += () => Dispatcher.BeginInvoke(AutoHideMainWindowIfProtected);
+        _guardService.SessionLocked += () => Dispatcher.BeginInvoke(() =>
+        {
+            _webGuardService.LockAllWebRules("系统锁屏：已重新锁定全部网页隐私规则");
+            AutoHideMainWindowIfProtected();
+        });
+        _webGuardService.StatusLogged += msg => Dispatcher.BeginInvoke(() => LogStatusText.Text = msg);
+        _webGuardService.RulesStateChanged += () => Dispatcher.BeginInvoke(RefreshWebAndScheduleUI);
         _watchdogService.StatusLogged += msg => Dispatcher.BeginInvoke(() =>
         {
             LogStatusText.Text = msg;
@@ -197,6 +214,7 @@ public partial class MainWindow : Window
                 SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(12, 41, 32));
                 InstallSystemServiceLabel.Text = "重新安装 / 刷新路径";
                 UninstallSystemServiceButton.Visibility = Visibility.Visible;
+                AutoStartHintText.Text = "SYSTEM 守护服务已接管开机自启与底层网页策略（无需重复配置计划任务）";
                 break;
 
             case GuardianServiceState.RunningDifferentPath:
@@ -205,6 +223,7 @@ public partial class MainWindow : Window
                 SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 29, 11));
                 InstallSystemServiceLabel.Text = "刷新服务指向当前路径";
                 UninstallSystemServiceButton.Visibility = Visibility.Visible;
+                AutoStartHintText.Text = "检测到 SYSTEM 服务指向旧目录，建议前往「自我保护」刷新服务路径";
                 break;
 
             case GuardianServiceState.Stopped:
@@ -213,6 +232,7 @@ public partial class MainWindow : Window
                 SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 29, 11));
                 InstallSystemServiceLabel.Text = "启动 / 重装 SYSTEM 服务";
                 UninstallSystemServiceButton.Visibility = Visibility.Visible;
+                AutoStartHintText.Text = "管理员模式下自动使用免 UAC 计划任务静默拉起";
                 break;
 
             default:
@@ -221,8 +241,10 @@ public partial class MainWindow : Window
                 SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(27, 36, 52));
                 InstallSystemServiceLabel.Text = "安装并启动 SYSTEM 服务";
                 UninstallSystemServiceButton.Visibility = Visibility.Collapsed;
+                AutoStartHintText.Text = "管理员模式下自动使用免 UAC 计划任务静默拉起";
                 break;
         }
+        RefreshWebAndScheduleUI();
     }
 
     private async void InstallSystemServiceButton_Click(object sender, RoutedEventArgs e)
@@ -249,10 +271,11 @@ public partial class MainWindow : Window
 
             if (ok)
             {
-                // Service takes over supervision -> stop redundant user-mode watchdog and sync backup immediately
+                // Service takes over supervision -> stop redundant user-mode watchdog and sync backup + web policies immediately
                 _watchdogService.StopWatchdogAuthorized();
                 await Task.Run(() => GuardianIpc.NotifyResumeGuard());
                 _configService.Save();
+                _webGuardService.SyncHardBlockPoliciesAsync();
 
                 _auditLogService.Record(AuditLevel.Info, "SYSTEM服务", msg);
                 LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {msg}";
@@ -277,9 +300,11 @@ public partial class MainWindow : Window
         UninstallSystemServiceButton.IsEnabled = false;
         try
         {
+            // Issue a one-time DPAPI service-uninstall token so elevated --uninstall-service passes the security gate
+            string svcToken = _configService.CreateOneTimeServiceUninstallToken();
             var (ok, msg) = await Task.Run(() =>
             {
-                bool success = GuardianServiceManager.StopAndUninstall(out string m);
+                bool success = GuardianServiceManager.StopAndUninstall(out string m, svcToken);
                 return (success, m);
             });
 
@@ -373,6 +398,7 @@ public partial class MainWindow : Window
         if (msg == Win32.WM_HOTKEY && wParam.ToInt32() == HOTKEY_LOCK_ALL_ID)
         {
             _guardService.LockAllApps($"快捷键 {_configService.Config.LockHotkeyDisplay} 触发：已锁定全部受保护应用");
+            _webGuardService.LockAllWebRules();
             AutoHideMainWindowIfProtected();
             handled = true;
         }
@@ -385,11 +411,12 @@ public partial class MainWindow : Window
 
     private void NavTab_Checked(object sender, RoutedEventArgs e)
     {
-        if (AppsPage == null || SettingsPage == null || SecurityPage == null || AuditPage == null)
+        if (AppsPage == null || WebPage == null || SettingsPage == null || SecurityPage == null || AuditPage == null)
             return;
 
-        // Toggle Hidden <-> Visible (instead of Collapsed) so all 4 pages stay measured/arranged with 0ms reflow & 0 flicker
+        // Toggle Hidden <-> Visible (instead of Collapsed) so all 5 pages stay measured/arranged with 0ms reflow & 0 flicker
         AppsPage.Visibility = NavApps.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
+        WebPage.Visibility = NavWeb.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
         SettingsPage.Visibility = NavSettings.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
         SecurityPage.Visibility = NavSecurity.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
         AuditPage.Visibility = NavAudit.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
@@ -438,6 +465,12 @@ public partial class MainWindow : Window
         UpdatePasswordButtonLabel();
         UpdateHotkeyDisplayUI();
         UpdateSelfProtectSubControls();
+
+        WebGuardEnabledCheckBox.IsChecked = cfg.WebGuardEnabled;
+        EnableWebAuditCheckBox.IsChecked = cfg.EnableWebVisitAuditLog;
+        UseHostsFallbackCheckBox.IsChecked = cfg.UseHostsFallbackForHardBlock;
+        LoadScheduleToUI();
+        RefreshWebAndScheduleUI();
     }
 
     private void UpdateSelfProtectSubControls()
@@ -472,22 +505,29 @@ public partial class MainWindow : Window
 
     private void RefreshUIState()
     {
-        EmptyStatePanel.Visibility = _appsCollection.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyStatePanel.Visibility = (_appsCollection.Count == 0 && _titleRulesCollection.Count == 0) ? Visibility.Visible : Visibility.Collapsed;
+        TitleLockSection.Visibility = _titleRulesCollection.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         int total = _appsCollection.Count;
         int lockedCount = _appsCollection.Count(a => a.IsEnabled && !a.IsUnlocked);
-        AppsSummaryBadgeText.Text = total == 0 ? "共 0 个" : $"共 {total} 个 · {lockedCount} 个已锁定";
+        AppsSummaryBadgeText.Text = total == 0
+            ? (_titleRulesCollection.Count > 0 ? $"{_titleRulesCollection.Count} 条标题锁" : "共 0 个")
+            : $"共 {total} 个 · {lockedCount} 个已锁定";
 
         bool enabled = _configService.Config.ProtectionEnabled;
+        bool scheduleActive = _guardService.IsGuardEffectivelyActiveNow();
         ToggleProtectionLabel.Text = enabled ? "暂停保护" : "恢复保护";
         ToggleProtectionIcon.Data = (Geometry)FindResource(enabled ? "IconPause" : "IconPlay");
 
         var activeBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
         var pausedBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
 
-        GuardStateText.Text = enabled ? "保护运行中" : "已暂停保护";
-        GuardStateText.Foreground = enabled ? activeBrush : pausedBrush;
-        GuardStatusDot.Fill = enabled ? activeBrush : pausedBrush;
+        GuardStateText.Text = !enabled
+            ? "已暂停保护"
+            : (scheduleActive ? "保护运行中" : "日程休眠中");
+        GuardStateText.Foreground = (enabled && scheduleActive) ? activeBrush : pausedBrush;
+        GuardStatusDot.Fill = (enabled && scheduleActive) ? activeBrush : pausedBrush;
+        RefreshWebAndScheduleUI();
 
         if (_trayIcon != null)
         {
@@ -838,6 +878,7 @@ public partial class MainWindow : Window
     private void LockAllButton_Click(object sender, RoutedEventArgs e)
     {
         _guardService.LockAllApps("手动触发：已锁定全部受保护应用");
+        _webGuardService.LockAllWebRules();
     }
 
     private async void ToggleProtectionButton_Click(object sender, RoutedEventArgs e)
@@ -863,6 +904,7 @@ public partial class MainWindow : Window
             "保护状态",
             nowEnabled ? "已恢复全局隐私保护" : "已暂停全局隐私保护");
         _guardService.RefreshProtectionMode();
+        _webGuardService.SyncHardBlockPoliciesAsync();
         RefreshUIState();
     }
 
@@ -1501,5 +1543,538 @@ public partial class MainWindow : Window
             "Windows Hello 测试",
             MessageBoxButton.OK,
             res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+
+    // ==================== Web Guard (Engine A + Engine B) ====================
+
+    private void RefreshWebAndScheduleUI()
+    {
+        if (WebEmptyStatePanel == null || WebSummaryBadgeText == null)
+            return;
+
+        WebEmptyStatePanel.Visibility = _webRulesCollection.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        int privacyCount = _webRulesCollection.Count(r => r.IsEnabled && r.Mode == WebRuleMode.PrivacyLock);
+        int hardCount = _webRulesCollection.Count(r => r.IsEnabled && r.Mode == WebRuleMode.HardBlock);
+        WebSummaryBadgeText.Text = _webRulesCollection.Count == 0
+            ? "共 0 条规则"
+            : $"共 {_webRulesCollection.Count} 条 · 隐私锁 {privacyCount} · 硬屏蔽 {hardCount}";
+
+        foreach (var r in _webRulesCollection)
+        {
+            r.NotifyStatusChanged();
+        }
+
+        bool canHardPolicy = GuardianIpc.IsServiceAlive() || ProcessProtectionService.IsElevated();
+        if (!_configService.Config.WebGuardEnabled)
+        {
+            WebPolicyStatusText.Text = "网页守卫已暂停";
+            WebPolicyStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184));
+        }
+        else if (canHardPolicy)
+        {
+            WebPolicyStatusText.Text = "双引擎就绪（UIA + 官方底层策略）";
+            WebPolicyStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
+        }
+        else
+        {
+            WebPolicyStatusText.Text = "UIA 引擎运行中（安装 SYSTEM 服务可激活底层硬屏蔽）";
+            WebPolicyStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+        }
+
+        UpdateScheduleBadgeUI();
+    }
+
+    private async void WebSettingCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing)
+            return;
+
+        bool turningOffGuard = sender == WebGuardEnabledCheckBox && WebGuardEnabledCheckBox.IsChecked != true;
+        if (turningOffGuard &&
+            !await VerifyProtectedActionAsync("暂停网页守卫", "关闭网页隐私锁与屏蔽规则需要验证身份"))
+        {
+            _isInitializing = true;
+            WebGuardEnabledCheckBox.IsChecked = true;
+            _isInitializing = false;
+            return;
+        }
+
+        _configService.Config.WebGuardEnabled = WebGuardEnabledCheckBox.IsChecked == true;
+        _configService.Config.EnableWebVisitAuditLog = EnableWebAuditCheckBox.IsChecked == true;
+        _configService.Config.UseHostsFallbackForHardBlock = UseHostsFallbackCheckBox.IsChecked == true;
+        _configService.Save();
+        _webGuardService.SyncHardBlockPoliciesAsync();
+        RefreshWebAndScheduleUI();
+
+        _auditLogService.Record(AuditLevel.Info, "网页守卫",
+            $"已更新网页守卫配置：总开关={(_configService.Config.WebGuardEnabled ? "开" : "关")}，访问日志={(_configService.Config.EnableWebVisitAuditLog ? "开" : "关")}，hosts兜底={(_configService.Config.UseHostsFallbackForHardBlock ? "开" : "关")}");
+    }
+
+    private void AddWebRuleButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new WebRuleWindow { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            var rule = dialog.ResultRule;
+            _configService.Config.WebRules.Add(rule);
+            _webRulesCollection.Add(rule);
+            _configService.Save();
+            _webGuardService.SyncHardBlockPoliciesAsync();
+            RefreshWebAndScheduleUI();
+            _auditLogService.Record(AuditLevel.Info, "网页守卫", $"已添加{rule.ModeBadgeText}规则：{rule.Name} ({rule.Pattern})");
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已添加网页规则：{rule.Name}";
+        }
+    }
+
+    private async void EditWebRuleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: WebGuardRule rule })
+            return;
+
+        if (!await VerifyProtectedActionAsync($"编辑网站规则「{rule.Name}」", "修改网页监控或屏蔽规则需要验证身份"))
+            return;
+
+        var dialog = new WebRuleWindow(rule) { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            var updated = dialog.ResultRule;
+            rule.Name = updated.Name;
+            rule.Pattern = updated.Pattern;
+            rule.Mode = updated.Mode;
+            rule.AutoCloseTabOnCancel = updated.AutoCloseTabOnCancel;
+            rule.UnlockDurationSeconds = updated.UnlockDurationSeconds;
+            rule.NotifyStatusChanged();
+
+            _configService.Save();
+            _webGuardService.SyncHardBlockPoliciesAsync();
+            RefreshWebAndScheduleUI();
+            _auditLogService.Record(AuditLevel.Info, "网页守卫", $"已更新网页规则：{rule.Name} ({rule.Pattern})");
+        }
+    }
+
+    private async void WebRuleEnabledCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.CheckBox cb && cb.DataContext is WebGuardRule rule)
+        {
+            if (!rule.IsEnabled &&
+                !await VerifyProtectedActionAsync($"停用网站规则「{rule.Name}」", "停用网页保护或屏蔽规则需要验证身份"))
+            {
+                rule.IsEnabled = true;
+                return;
+            }
+        }
+
+        _configService.Save();
+        _webGuardService.SyncHardBlockPoliciesAsync();
+        RefreshWebAndScheduleUI();
+    }
+
+    private async void TempAllowWebRuleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: WebGuardRule rule })
+            return;
+
+        if (!await PromptIdentityVerificationAsync($"临时放行「{rule.Name}」", $"临时解除对「{rule.Pattern}」的底层硬屏蔽（10 分钟）需要验证身份"))
+            return;
+
+        rule.TempAllowUntilUtcTicks = DateTime.UtcNow.AddMinutes(10).Ticks;
+        _configService.Save();
+        _webGuardService.SyncHardBlockPoliciesAsync();
+        RefreshWebAndScheduleUI();
+        _auditLogService.Record(AuditLevel.Warn, "网页屏蔽", $"已通过验证临时放行「{rule.Name}」({rule.Pattern}) 10 分钟");
+        LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已临时放行 {rule.Name} 10 分钟（浏览器策略约 1-3 秒内生效）";
+    }
+
+    private async void RemoveWebRuleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: WebGuardRule rule })
+            return;
+
+        if (!await VerifyProtectedActionAsync($"删除网站规则「{rule.Name}」", "删除网页保护或屏蔽规则需要验证身份"))
+            return;
+
+        _configService.Config.WebRules.Remove(rule);
+        _webRulesCollection.Remove(rule);
+        _configService.Save();
+        _webGuardService.SyncHardBlockPoliciesAsync();
+        RefreshWebAndScheduleUI();
+        _auditLogService.Record(AuditLevel.Warn, "网页守卫", $"已删除网页规则：{rule.Name} ({rule.Pattern})");
+    }
+
+    // ==================== Window Title Keyword Lock ====================
+
+    private void AddTitleLockRuleButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new TitleLockRuleWindow { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            var rule = dialog.ResultRule;
+            _configService.Config.TitleLockRules.Add(rule);
+            _titleRulesCollection.Add(rule);
+            _configService.Save();
+            _guardService.RefreshProtectionMode();
+            RefreshUIState();
+            _auditLogService.Record(AuditLevel.Info, "标题锁", $"已添加窗口标题关键词锁：{rule.SummaryText}");
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已添加窗口标题锁：{rule.Name}";
+        }
+    }
+
+    private async void EditTitleLockRuleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: TitleLockRule rule })
+            return;
+
+        if (!await VerifyProtectedActionAsync($"编辑标题锁「{rule.Name}」", "修改窗口标题关键词锁规则需要验证身份"))
+            return;
+
+        var dialog = new TitleLockRuleWindow(rule) { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            var updated = dialog.ResultRule;
+            rule.Name = updated.Name;
+            rule.TitleKeyword = updated.TitleKeyword;
+            rule.ProcessFilter = updated.ProcessFilter;
+            rule.LockMode = updated.LockMode;
+            rule.AutoRelockSeconds = updated.AutoRelockSeconds;
+            rule.IsEnabled = updated.IsEnabled;
+
+            int idx = _titleRulesCollection.IndexOf(rule);
+            if (idx >= 0)
+            {
+                _titleRulesCollection.RemoveAt(idx);
+                _titleRulesCollection.Insert(idx, rule);
+            }
+
+            _configService.Save();
+            _guardService.RefreshProtectionMode();
+            RefreshUIState();
+            _auditLogService.Record(AuditLevel.Info, "标题锁", $"已更新窗口标题锁：{rule.SummaryText}");
+        }
+    }
+
+    private async void TitleRuleEnabledCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.CheckBox cb && cb.DataContext is TitleLockRule rule)
+        {
+            if (!rule.IsEnabled &&
+                !await VerifyProtectedActionAsync($"停用标题锁「{rule.Name}」", "停用窗口标题关键词锁需要验证身份"))
+            {
+                rule.IsEnabled = true;
+                return;
+            }
+        }
+
+        _configService.Save();
+        _guardService.RefreshProtectionMode();
+        RefreshUIState();
+    }
+
+    private async void RemoveTitleLockRuleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: TitleLockRule rule })
+            return;
+
+        if (!await VerifyProtectedActionAsync($"删除标题锁「{rule.Name}」", "移除窗口标题关键词锁需要验证身份"))
+            return;
+
+        _configService.Config.TitleLockRules.Remove(rule);
+        _titleRulesCollection.Remove(rule);
+        _configService.Save();
+        _guardService.RefreshProtectionMode();
+        RefreshUIState();
+        _auditLogService.Record(AuditLevel.Warn, "标题锁", $"已移除窗口标题锁：{rule.Name}（关键词：{rule.TitleKeyword}）");
+    }
+
+    // ==================== Global Schedule (Time Window) ====================
+
+    private void InitializeScheduleCombos()
+    {
+        for (int h = 0; h < 24; h++)
+        {
+            string s = h.ToString("D2");
+            ScheduleStartHourCombo.Items.Add(s);
+            ScheduleEndHourCombo.Items.Add(s);
+        }
+        foreach (int m in new[] { 0, 15, 30, 45 })
+        {
+            string s = m.ToString("D2");
+            ScheduleStartMinCombo.Items.Add(s);
+            ScheduleEndMinCombo.Items.Add(s);
+        }
+    }
+
+    private void LoadScheduleToUI()
+    {
+        var sched = _configService.Config.GlobalSchedule ??= new ScheduleConfig();
+        EnableScheduleCheckBox.IsChecked = sched.Enabled;
+        DayMonCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Monday);
+        DayTueCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Tuesday);
+        DayWedCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Wednesday);
+        DayThuCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Thursday);
+        DayFriCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Friday);
+        DaySatCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Saturday);
+        DaySunCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Sunday);
+
+        ScheduleStartHourCombo.SelectedIndex = Math.Clamp(sched.StartMinutes / 60, 0, 23);
+        ScheduleStartMinCombo.SelectedIndex = Math.Clamp((sched.StartMinutes % 60) / 15, 0, 3);
+        ScheduleEndHourCombo.SelectedIndex = Math.Clamp(sched.EndMinutes / 60, 0, 23);
+        ScheduleEndMinCombo.SelectedIndex = Math.Clamp((sched.EndMinutes % 60) / 15, 0, 3);
+        UpdateScheduleBadgeUI();
+    }
+
+    private void UpdateScheduleBadgeUI()
+    {
+        if (ScheduleStatusText == null || ScheduleDetailPanel == null)
+            return;
+
+        var sched = _configService.Config.GlobalSchedule ??= new ScheduleConfig();
+        ScheduleDetailPanel.IsEnabled = sched.Enabled;
+        ScheduleDetailPanel.Opacity = sched.Enabled ? 1.0 : 0.45;
+
+        if (!sched.Enabled)
+        {
+            ScheduleStatusText.Text = "全天候生效";
+            ScheduleStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184));
+        }
+        else if (sched.IsActiveAt(DateTime.Now))
+        {
+            ScheduleStatusText.Text = $"守护时段内（{sched.SummaryText}）";
+            ScheduleStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
+        }
+        else
+        {
+            ScheduleStatusText.Text = $"休眠时段（{sched.SummaryText}）";
+            ScheduleStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+        }
+    }
+
+    private async void ScheduleSetting_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing)
+            return;
+
+        if (!await VerifyProtectedActionAsync("修改定时守护日程", "修改自动守护时间段需要验证身份"))
+        {
+            _isInitializing = true;
+            LoadScheduleToUI();
+            _isInitializing = false;
+            return;
+        }
+
+        ApplyScheduleFromUI();
+    }
+
+    private async void ScheduleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing || !IsLoaded)
+            return;
+
+        if (!await VerifyProtectedActionAsync("修改定时守护时间", "修改自动守护时间段需要验证身份"))
+        {
+            _isInitializing = true;
+            LoadScheduleToUI();
+            _isInitializing = false;
+            return;
+        }
+
+        ApplyScheduleFromUI();
+    }
+
+    private void ApplyScheduleFromUI()
+    {
+        var sched = _configService.Config.GlobalSchedule ??= new ScheduleConfig();
+        sched.Enabled = EnableScheduleCheckBox.IsChecked == true;
+        sched.SetDayEnabled(DayOfWeek.Monday, DayMonCheck.IsChecked == true);
+        sched.SetDayEnabled(DayOfWeek.Tuesday, DayTueCheck.IsChecked == true);
+        sched.SetDayEnabled(DayOfWeek.Wednesday, DayWedCheck.IsChecked == true);
+        sched.SetDayEnabled(DayOfWeek.Thursday, DayThuCheck.IsChecked == true);
+        sched.SetDayEnabled(DayOfWeek.Friday, DayFriCheck.IsChecked == true);
+        sched.SetDayEnabled(DayOfWeek.Saturday, DaySatCheck.IsChecked == true);
+        sched.SetDayEnabled(DayOfWeek.Sunday, DaySunCheck.IsChecked == true);
+
+        int sh = Math.Max(0, ScheduleStartHourCombo.SelectedIndex);
+        int sm = Math.Max(0, ScheduleStartMinCombo.SelectedIndex) * 15;
+        int eh = Math.Max(0, ScheduleEndHourCombo.SelectedIndex);
+        int em = Math.Max(0, ScheduleEndMinCombo.SelectedIndex) * 15;
+        sched.StartMinutes = sh * 60 + sm;
+        sched.EndMinutes = eh * 60 + em;
+
+        _configService.Save();
+        _guardService.RefreshProtectionMode();
+        _webGuardService.SyncHardBlockPoliciesAsync();
+        RefreshUIState();
+        _auditLogService.Record(AuditLevel.Info, "定时日程", $"定时守护日程已更新：{sched.SummaryText}");
+    }
+
+    // ==================== Encrypted Config Export / Import (.aplk) ====================
+
+    private async void ExportBackupButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await PromptIdentityVerificationAsync("导出加密配置", "导出受保护软件列表与网站规则需要验证身份"))
+            return;
+
+        var passDialog = new PassphrasePromptWindow(
+            "设置备份加密口令",
+            "导出文件使用 AES-256-GCM 独立口令加密，可安全迁移到另一台电脑。",
+            requireConfirmation: true)
+        { Owner = this };
+
+        if (passDialog.ShowDialog() != true)
+            return;
+
+        var sfd = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "导出加密配置备份",
+            Filter = "AppPrivacyLock 加密备份 (*.aplk)|*.aplk",
+            FileName = $"AppPrivacyLock-Backup-{DateTime.Now:yyyyMMdd}.aplk"
+        };
+
+        if (sfd.ShowDialog(this) != true)
+            return;
+
+        try
+        {
+            ConfigBackupCrypto.ExportToFile(sfd.FileName, _configService.Config, passDialog.Passphrase);
+            _auditLogService.Record(AuditLevel.Info, "配置迁移", $"已导出加密配置备份至 {Path.GetFileName(sfd.FileName)}");
+            System.Windows.MessageBox.Show(this, $"配置已安全加密导出至：\n{sfd.FileName}", "导出成功", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show(this, $"导出失败：{ex.Message}", "导出错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void ImportBackupButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await PromptIdentityVerificationAsync("导入加密配置", "导入外部备份配置会合并/覆盖当前规则，需要验证身份"))
+            return;
+
+        var ofd = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择加密配置备份文件",
+            Filter = "AppPrivacyLock 加密备份 (*.aplk)|*.aplk|所有文件 (*.*)|*.*"
+        };
+
+        if (ofd.ShowDialog(this) != true)
+            return;
+
+        var passDialog = new PassphrasePromptWindow(
+            "输入备份解密口令",
+            "请输入导出该备份文件时设置的独立加密口令（不会覆盖本机当前解锁密码）。",
+            requireConfirmation: false)
+        { Owner = this };
+
+        if (passDialog.ShowDialog() != true)
+            return;
+
+        try
+        {
+            var payload = ConfigBackupCrypto.ImportFromFile(ofd.FileName, passDialog.Passphrase);
+            var cfg = _configService.Config;
+
+            cfg.LockMode = payload.LockMode;
+            cfg.AutoRelockSeconds = payload.AutoRelockSeconds;
+            cfg.RelockOnMinimize = payload.RelockOnMinimize;
+            cfg.RelockOnSessionLock = payload.RelockOnSessionLock;
+            cfg.MinimizeToTrayOnClose = payload.MinimizeToTrayOnClose;
+            cfg.WebGuardEnabled = payload.WebGuardEnabled;
+            cfg.EnableWebVisitAuditLog = payload.EnableWebVisitAuditLog;
+            cfg.UseHostsFallbackForHardBlock = payload.UseHostsFallbackForHardBlock;
+            cfg.GlobalSchedule = payload.GlobalSchedule ?? new ScheduleConfig();
+
+            cfg.ProtectedApps.Clear();
+            _appsCollection.Clear();
+            foreach (var app in payload.ProtectedApps)
+            {
+                app.IsUnlocked = false;
+                app.UpdateStatusText();
+                cfg.ProtectedApps.Add(app);
+                _appsCollection.Add(app);
+            }
+
+            cfg.WebRules.Clear();
+            _webRulesCollection.Clear();
+            foreach (var rule in payload.WebRules)
+            {
+                rule.TempAllowUntilUtcTicks = 0;
+                cfg.WebRules.Add(rule);
+                _webRulesCollection.Add(rule);
+            }
+
+            cfg.TitleLockRules.Clear();
+            _titleRulesCollection.Clear();
+            foreach (var tr in payload.TitleLockRules)
+            {
+                cfg.TitleLockRules.Add(tr);
+                _titleRulesCollection.Add(tr);
+            }
+
+            _configService.Save();
+            _isInitializing = true;
+            LoadSettingsToUI();
+            _isInitializing = false;
+            _guardService.RefreshProtectionMode();
+            _webGuardService.SyncHardBlockPoliciesAsync();
+            RefreshUIState();
+
+            _auditLogService.Record(AuditLevel.Warn, "配置迁移",
+                $"已导入加密配置：{cfg.ProtectedApps.Count} 个受保护应用、{cfg.WebRules.Count} 条网站规则、{cfg.TitleLockRules.Count} 条标题锁");
+            System.Windows.MessageBox.Show(
+                this,
+                $"配置导入成功！\n• 受保护应用：{cfg.ProtectedApps.Count} 个\n• 网站守卫规则：{cfg.WebRules.Count} 条\n• 窗口标题锁：{cfg.TitleLockRules.Count} 条\n（本机解锁密码与恢复密钥保持不变）",
+                "导入成功",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show(this, $"导入失败：{ex.Message}", "导入错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    // ==================== GitHub Release Update Check ====================
+
+    private async void CheckUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        CheckUpdateButton.IsEnabled = false;
+        CheckUpdateButtonLabel.Text = "正在检查...";
+        try
+        {
+            var res = await UpdateCheckService.CheckLatestAsync();
+            if (!res.Success)
+            {
+                System.Windows.MessageBox.Show(this, $"检查更新失败：{res.ErrorMessage}", "检查更新", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (res.HasUpdate)
+            {
+                var answer = System.Windows.MessageBox.Show(
+                    this,
+                    $"发现新版本 v{res.LatestVersion}（当前版本 v{res.CurrentVersion}）！\n\n更新说明摘要：\n{res.Summary}\n\n是否立即在浏览器中打开 GitHub Release 页面下载？",
+                    "发现新版本",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Information);
+
+                if (answer == MessageBoxResult.Yes)
+                {
+                    Process.Start(new ProcessStartInfo { FileName = res.ReleaseUrl, UseShellExecute = true });
+                }
+            }
+            else
+            {
+                System.Windows.MessageBox.Show(
+                    this,
+                    $"当前已是最新版本（v{res.CurrentVersion}）。",
+                    "检查更新",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+        }
+        finally
+        {
+            CheckUpdateButton.IsEnabled = true;
+            CheckUpdateButtonLabel.Text = "检查 GitHub 新版本";
+        }
     }
 }

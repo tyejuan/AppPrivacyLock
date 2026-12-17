@@ -175,43 +175,46 @@ public static class AutoStartService
     private static bool HasScheduledTask(out string? taskXml)
     {
         taskXml = null;
-        try
+        var (exitCode, stdout, _) = RunSchtasks($"/Query /TN \"{ScheduledTaskName}\" /XML", timeoutMs: 2500);
+        if (exitCode == 0)
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "schtasks.exe",
-                Arguments = $"/Query /TN \"{ScheduledTaskName}\" /XML",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var proc = Process.Start(psi);
-            if (proc == null) return false;
-            string output = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit(2500);
-            if (proc.ExitCode == 0)
-            {
-                taskXml = output;
-                return true;
-            }
-            return false;
+            taskXml = stdout;
+            return true;
         }
-        catch
-        {
-            return false;
-        }
+        return false;
     }
 
     private static bool CreateElevatedScheduledTask(string exePath, out string error)
     {
+        string tr = $"\\\"{exePath}\\\" {WatchdogService.MinimizedArg}";
+        var (exitCode, stdout, stderr) = RunSchtasks(
+            $"/Create /TN \"{ScheduledTaskName}\" /TR \"{tr}\" /SC ONLOGON /RL HIGHEST /F",
+            timeoutMs: 4000);
+
+        if (exitCode == 0)
+        {
+            error = string.Empty;
+            return true;
+        }
+
+        string detail = !string.IsNullOrWhiteSpace(stderr) ? stderr.Trim() : stdout.Trim();
+        error = string.IsNullOrWhiteSpace(detail) ? $"退出码 {exitCode}" : detail;
+        return false;
+    }
+
+    private static void RemoveScheduledTask()
+    {
+        RunSchtasks($"/Delete /TN \"{ScheduledTaskName}\" /F", timeoutMs: 3000);
+    }
+
+    private static (int ExitCode, string StdOut, string StdErr) RunSchtasks(string arguments, int timeoutMs)
+    {
         try
         {
-            string tr = $"\\\"{exePath}\\\" {WatchdogService.MinimizedArg}";
             var psi = new ProcessStartInfo
             {
                 FileName = "schtasks.exe",
-                Arguments = $"/Create /TN \"{ScheduledTaskName}\" /TR \"{tr}\" /SC ONLOGON /RL HIGHEST /F",
+                Arguments = arguments,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -219,46 +222,24 @@ public static class AutoStartService
             };
             using var proc = Process.Start(psi);
             if (proc == null)
+                return (-1, string.Empty, "无法启动 schtasks");
+
+            // Read both streams concurrently to prevent stdout/stderr buffer deadlocks
+            Task<string> outTask = proc.StandardOutput.ReadToEndAsync();
+            Task<string> errTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(timeoutMs))
             {
-                error = "无法启动 schtasks";
-                return false;
+                try { proc.Kill(); } catch { }
+                return (-1, string.Empty, "schtasks 超时");
             }
-            string stderr = proc.StandardError.ReadToEnd();
-            proc.WaitForExit(4000);
-            if (proc.ExitCode == 0)
-            {
-                error = string.Empty;
-                return true;
-            }
-            error = string.IsNullOrWhiteSpace(stderr) ? $"退出码 {proc.ExitCode}" : stderr.Trim();
-            return false;
+
+            string stdout = outTask.Wait(1000) ? outTask.Result : string.Empty;
+            string stderr = errTask.Wait(1000) ? errTask.Result : string.Empty;
+            return (proc.ExitCode, stdout, stderr);
         }
         catch (Exception ex)
         {
-            error = ex.Message;
-            return false;
-        }
-    }
-
-    private static void RemoveScheduledTask()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "schtasks.exe",
-                Arguments = $"/Delete /TN \"{ScheduledTaskName}\" /F",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var proc = Process.Start(psi);
-            proc?.WaitForExit(3000);
-        }
-        catch
-        {
-            // Ignore
+            return (-1, string.Empty, ex.Message);
         }
     }
 }
