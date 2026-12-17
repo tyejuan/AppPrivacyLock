@@ -559,12 +559,22 @@ internal static class Win32
         return TimeSpan.FromMilliseconds(idleTicks);
     }
 
-    public static bool IsStandardTopLevelWindow(IntPtr hWnd)
+    public static bool IsStandardTopLevelWindow(IntPtr hWnd) =>
+        IsTopLevelAppWindow(hWnd, includeHidden: false);
+
+    /// <summary>
+    /// 识别真实顶层应用窗口；当 includeHidden = true 时同时涵盖缩入系统托盘的 SW_HIDE 主窗口（自动过滤 0x0 内部/IME 辅助窗）。
+    /// </summary>
+    public static bool IsTopLevelAppWindow(IntPtr hWnd, bool includeHidden)
     {
-        if (hWnd == IntPtr.Zero || !IsWindow(hWnd) || !IsWindowVisible(hWnd))
+        if (hWnd == IntPtr.Zero || !IsWindow(hWnd))
             return false;
 
-        if (IsWindowCloaked(hWnd))
+        bool visible = IsWindowVisible(hWnd);
+        if (!visible && !includeHidden)
+            return false;
+
+        if (visible && IsWindowCloaked(hWnd))
             return false;
 
         int style = GetWindowLong(hWnd, GWL_STYLE);
@@ -575,10 +585,19 @@ internal static class Win32
         if ((exStyle & WS_EX_TOOLWINDOW) != 0)
             return false;
 
-        // Ignore shell desktop & taskbar classes
+        // Ignore shell desktop, taskbar, IME, and COM hidden sink classes
         string cls = GetWindowClassName(hWnd);
-        if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow")
+        if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
+            or "Windows.UI.Core.CoreWindow" or "IME" or "MSCTFIME UI" or "Default IME"
+            or "GDI+ Hook Window Class" or "OleMainThreadWndClass")
             return false;
+
+        if (!visible)
+        {
+            // Require real window dimensions so tiny 0x0 tray-icon/message sink windows are never touched
+            if (!GetWindowRect(hWnd, out var rc) || rc.Width < 80 || rc.Height < 60)
+                return false;
+        }
 
         return true;
     }

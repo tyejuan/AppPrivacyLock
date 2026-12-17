@@ -295,16 +295,16 @@ public class AppGuardService : IDisposable
     private void EnforceAppWindows(ProtectedAppItem app, bool promptIfForeground)
     {
         IntPtr fg = Win32.GetForegroundWindow();
-        var windows = GetVisibleWindowsForApp(app);
         LockMode mode = GetEffectiveLockMode(app);
 
-        foreach (IntPtr hwnd in windows)
+        if (mode == LockMode.MinimizeIntercept)
         {
-            if (mode == LockMode.MinimizeIntercept)
+            // Include SW_HIDE system-tray windows so pre-cloaking Alpha=0 eliminates flash when clicking tray icons!
+            var allWindows = GetWindowsForApp(app, includeHidden: true);
+            foreach (IntPtr hwnd in allWindows)
             {
-                // Always apply Alpha=0 BEFORE minimizing (even if already minimized!) so restoring never flashes a single frame
                 CloakWindowTransparent(hwnd);
-                if (!Win32.IsIconic(hwnd))
+                if (Win32.IsWindowVisible(hwnd) && !Win32.IsIconic(hwnd))
                 {
                     Win32.ShowWindowAsync(hwnd, Win32.SW_MINIMIZE);
                     if (promptIfForeground && hwnd == fg)
@@ -313,7 +313,11 @@ public class AppGuardService : IDisposable
                     }
                 }
             }
-            else
+        }
+        else
+        {
+            var visibleWindows = GetWindowsForApp(app, includeHidden: false);
+            foreach (IntPtr hwnd in visibleWindows)
             {
                 if (Win32.IsIconic(hwnd))
                     continue;
@@ -348,6 +352,30 @@ public class AppGuardService : IDisposable
             if (eventType == Win32.EVENT_OBJECT_DESTROY)
             {
                 _cloakedWindows.Remove(hwnd);
+            }
+            else if (IsGuardEffectivelyActiveNow() && Win32.IsTopLevelAppWindow(hwnd, includeHidden: true))
+            {
+                // Pre-cloak hidden system-tray windows immediately when they hide so clicking the tray icon never flashes!
+                var hiddenApp = FindMatchingProtectedApp(hwnd);
+                if (hiddenApp != null &&
+                    IsAppEffectivelyActiveNow(hiddenApp) &&
+                    GetEffectiveLockMode(hiddenApp) == LockMode.MinimizeIntercept)
+                {
+                    if (!hiddenApp.IsUnlocked)
+                    {
+                        CloakWindowTransparent(hwnd);
+                    }
+                    else if (GetEffectiveRelockOnMinimize(hiddenApp))
+                    {
+                        long nowTicks = Environment.TickCount64;
+                        long unlockedTick = _unlockedAtTicks.GetValueOrDefault(hiddenApp.NormalizedKey, 0);
+                        if (nowTicks - unlockedTick >= 3000 && GetVisibleWindowsForApp(hiddenApp).Count == 0)
+                        {
+                            CloakWindowTransparent(hwnd);
+                            LockApp(hiddenApp, $"{hiddenApp.DisplayName} 已隐入系统托盘，自动重新上锁");
+                        }
+                    }
+                }
             }
             return;
         }
@@ -649,7 +677,7 @@ public class AppGuardService : IDisposable
 
     private void UncloakWindowsForApp(ProtectedAppItem app)
     {
-        foreach (IntPtr hwnd in GetVisibleWindowsForApp(app))
+        foreach (IntPtr hwnd in GetWindowsForApp(app, includeHidden: true))
         {
             UncloakWindowTransparent(hwnd);
             EnsureWindowNotStuckInvisible(hwnd);
@@ -682,12 +710,12 @@ public class AppGuardService : IDisposable
         {
             foreach (var app in _configService.Config.ProtectedApps)
             {
-                foreach (IntPtr hwnd in GetVisibleWindowsForApp(app))
+                foreach (IntPtr hwnd in GetWindowsForApp(app, includeHidden: true))
                 {
                     EnsureWindowNotStuckInvisible(hwnd);
                 }
             }
-            foreach (IntPtr hwnd in GetVisibleWindowsForApp(_taskManagerGuardItem))
+            foreach (IntPtr hwnd in GetWindowsForApp(_taskManagerGuardItem, includeHidden: true))
             {
                 EnsureWindowNotStuckInvisible(hwnd);
             }
@@ -885,6 +913,20 @@ public class AppGuardService : IDisposable
 
         TimeSpan systemIdle = Win32.GetSystemIdleTime();
 
+        // Periodically pre-cloak any hidden system-tray windows of currently locked MinimizeIntercept apps
+        // (catches apps launched silently minimized to tray before user ever clicks their tray icon)
+        foreach (var lockedApp in _configService.Config.ProtectedApps
+            .Where(a => IsAppEffectivelyActiveNow(a, localNow) && !a.IsUnlocked && GetEffectiveLockMode(a) == LockMode.MinimizeIntercept))
+        {
+            foreach (IntPtr hwnd in GetWindowsForApp(lockedApp, includeHidden: true))
+            {
+                if (!_cloakedWindows.ContainsKey(hwnd))
+                {
+                    CloakWindowTransparent(hwnd);
+                }
+            }
+        }
+
         var unlockedApps = _configService.Config.ProtectedApps
             .Where(a => a.IsEnabled && a.IsUnlocked)
             .ToList();
@@ -1059,12 +1101,15 @@ public class AppGuardService : IDisposable
         return null;
     }
 
-    private List<IntPtr> GetVisibleWindowsForApp(ProtectedAppItem app)
+    private List<IntPtr> GetVisibleWindowsForApp(ProtectedAppItem app) =>
+        GetWindowsForApp(app, includeHidden: false);
+
+    private List<IntPtr> GetWindowsForApp(ProtectedAppItem app, bool includeHidden)
     {
         var result = new List<IntPtr>();
         Win32.EnumWindows((hwnd, _) =>
         {
-            if (!Win32.IsStandardTopLevelWindow(hwnd))
+            if (!Win32.IsTopLevelAppWindow(hwnd, includeHidden))
                 return true;
 
             var matched = FindMatchingProtectedApp(hwnd);
