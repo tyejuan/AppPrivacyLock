@@ -1084,6 +1084,7 @@ public class WebGuardService : IDisposable
             return;
 
         _promptInFlight = true;
+        _reusableWebOverlay?.SetCenterCardVisible(false);
         try
         {
             string title = rule.Mode == WebRuleMode.HardBlock
@@ -1132,6 +1133,7 @@ public class WebGuardService : IDisposable
                 }
                 else if (rule.InterceptAction == WebInterceptAction.KeepOverlay)
                 {
+                    _reusableWebOverlay?.SetCenterCardVisible(true);
                     _auditLogService.Record(AuditLevel.Warn, "网页拦截", $"取消解锁「{rule.Name}」({browserName}: {Truncate(displayTarget, 80)})，保持遮罩");
                     Log($"已保持网页遮罩：{rule.Name}");
                 }
@@ -1195,6 +1197,7 @@ public class WebGuardService : IDisposable
         };
 
         _reusableWebOverlay.UpdateTarget(browserHwnd, virtualItem);
+        _reusableWebOverlay.SetCenterCardVisible(!_promptInFlight);
         if (!_reusableWebOverlay.IsVisible)
         {
             _reusableWebOverlay.Show();

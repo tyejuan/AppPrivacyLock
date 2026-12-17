@@ -68,6 +68,11 @@ public partial class LockOverlayWindow : Window
         UpdateTitleText(appItem);
     }
 
+    public void SetCenterCardVisible(bool visible)
+    {
+        CenterCardPanel.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
+    }
+
     public void ForceCloseReusable()
     {
         _allowActualClose = true;
@@ -76,9 +81,7 @@ public partial class LockOverlayWindow : Window
 
     private void UpdateTitleText(ProtectedAppItem appItem)
     {
-        AppTitleText.Text = string.IsNullOrWhiteSpace(appItem.DisplayName)
-            ? appItem.ProcessName
-            : appItem.DisplayName;
+        // Intentionally minimal: do not display target app/website name on privacy overlay
     }
 
     internal void SyncPosition(Win32.RECT rect, bool bringAboveTarget)

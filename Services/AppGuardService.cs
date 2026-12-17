@@ -479,6 +479,8 @@ public class AppGuardService : IDisposable
 
         _dispatcher.BeginInvoke(DispatcherPriority.Send, async () =>
         {
+            _overlays.TryGetValue(targetHwnd, out var activeOverlay);
+            activeOverlay?.SetCenterCardVisible(false);
             try
             {
                 bool authenticated;
@@ -506,6 +508,7 @@ public class AppGuardService : IDisposable
                 }
                 else
                 {
+                    activeOverlay?.SetCenterCardVisible(true);
                     Log($"已取消解锁 {app.DisplayName}，保持锁定状态");
                 }
             }

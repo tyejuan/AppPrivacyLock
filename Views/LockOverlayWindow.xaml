@@ -20,39 +20,25 @@
             BorderBrush="#263245"
             BorderThickness="1">
         <Grid>
-            <StackPanel VerticalAlignment="Center"
+            <StackPanel x:Name="CenterCardPanel"
+                        VerticalAlignment="Center"
                         HorizontalAlignment="Center"
                         Margin="28">
-                <Border Width="62" Height="62"
-                        CornerRadius="18"
+                <Border Width="54" Height="54"
+                        CornerRadius="16"
                         Background="#151E2E"
                         BorderBrush="#2B3D5B"
                         BorderThickness="1.2"
                         HorizontalAlignment="Center"
-                        Margin="0,0,0,18">
+                        Margin="0,0,0,20">
                     <Path Data="{StaticResource IconLock}"
                           Stroke="#60A5FA"
                           StrokeThickness="1.9"
                           StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round"
-                          Width="28" Height="28"
+                          Width="24" Height="24"
                           Stretch="Uniform"/>
                 </Border>
-
-                <TextBlock x:Name="AppTitleText"
-                           Text="受保护的应用"
-                           Foreground="{StaticResource TextPrimary}"
-                           FontSize="19"
-                           FontWeight="SemiBold"
-                           TextAlignment="Center"
-                           TextTrimming="CharacterEllipsis"
-                           MaxWidth="360"/>
-
-                <TextBlock Text="界面已锁定以保护隐私，程序仍在后台正常运行"
-                           Foreground="{StaticResource TextSecondary}"
-                           FontSize="12.5"
-                           TextAlignment="Center"
-                           Margin="0,6,0,22"/>
 
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                     <Button x:Name="UnlockButton"
