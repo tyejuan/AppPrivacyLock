@@ -62,14 +62,22 @@
     isMasked = false;
 
     document.querySelectorAll('link[data-aplk-mask="1"]').forEach((el) => el.remove());
-    if (savedIcons.length > 0 && document.head) {
-      savedIcons.forEach((info) => {
-        const link = document.createElement("link");
-        link.rel = info.rel || "icon";
-        link.href = info.href;
-        if (info.type) link.type = info.type;
-        document.head.appendChild(link);
-      });
+    if (document.head) {
+      if (savedIcons.length > 0) {
+        savedIcons.forEach((info) => {
+          const link = document.createElement("link");
+          link.rel = info.rel || "icon";
+          link.href = info.href;
+          if (info.type) link.type = info.type;
+          document.head.appendChild(link);
+        });
+      } else {
+        // Sites without explicit <link rel="icon"> rely on /favicon.ico; restore explicitly so browser refreshes tab icon
+        const fallback = document.createElement("link");
+        fallback.rel = "icon";
+        fallback.href = `${location.origin}/favicon.ico`;
+        document.head.appendChild(fallback);
+      }
     }
 
     if (savedTitle) {

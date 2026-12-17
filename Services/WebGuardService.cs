@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -28,9 +29,9 @@ public sealed class OpenBrowserTabInfo
 /// <summary>
 /// 引擎 A（UI Automation 网页隐私锁、直接重定向、纯监控告警、后台敏感标签标题遮罩、已打开网页抓取）+ 引擎 B 定时策略协调器：
 /// - 由 WinEvent (EVENT_OBJECT_NAMECHANGE / EVENT_SYSTEM_FOREGROUND) 毫秒级即时唤醒，配合热预热复用遮罩窗体消除切标签延时；
-/// - 仅在地址栏失去编辑焦点（用户按回车访问、点书签/链接或切换至已加载标签页）时触发拦截，打字/自动补全期间绝不误弹；
-/// - 切到同浏览器其他标签页时 0ms 立刻触发「切走即重锁」；
-/// - 方案 1 后台敏感标签遮罩：自动学习已命中域名的真实标签标题，用鼠标穿透小遮罩条精准盖住后台敏感标签文字。
+/// - 区分「域名/路径规则」与「关键词规则」：域名规则严格校验 URL Host/Path，绝不因搜索引擎 ?q= 误伤普通网页；
+/// - 打字输入新网址时绝不误弹；但停留在已加载的受保护网页上点击地址栏无法逃避超时重锁；
+/// - 拖动浏览器窗口时先瞬时隐藏遮罩条，停稳后立刻重新贴合（零残影），且 Z 序不压盖右键菜单与弹窗。
 /// </summary>
 public class WebGuardService : IDisposable
 {
@@ -75,13 +76,15 @@ public class WebGuardService : IDisposable
     private readonly AuditLogService _auditLogService;
     private readonly Dispatcher _dispatcher;
 
+    private readonly object _stateLock = new();
     private readonly AutoResetEvent _wakeEvent = new(false);
     private readonly Dictionary<IntPtr, AutomationElement?> _addressBarCache = new();
     private readonly Dictionary<string, (long UnlockedAtTicks, long UntilTicks)> _unlockedRules = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> _learnedTabTitlesByRule = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<IntPtr, long> _redirectCooldownUntilTicks = new();
-    private readonly Dictionary<string, long> _alertCooldownUntilTicks = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _lastMatchedUnlockedRuleIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<IntPtr, long> _redirectCooldownUntilTicks = new();
+    private readonly ConcurrentDictionary<string, long> _alertCooldownUntilTicks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<IntPtr, (string Url, string CleanTitle)> _lastCommittedPageByHwnd = new();
 
     private LockOverlayWindow? _reusableWebOverlay;
     private IntPtr _overlayTargetHwnd;
@@ -94,13 +97,14 @@ public class WebGuardService : IDisposable
 
     private CancellationTokenSource? _cts;
     private Thread? _workerThread;
-    private IntPtr _lastBrowserHwnd;
-    private bool _promptInFlight;
+    private long _lastBrowserHwndLong;
+    private long _tabMaskFreezeUntilTicks;
+    private volatile bool _promptInFlight;
     private string? _lastLoggedVisitKey;
     private long _lastLoggedVisitTicks;
     private string _lastHardBlockSignature = string.Empty;
     private string _lastPolicyStatus = "未同步";
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public event Action<string>? StatusLogged;
     public event Action? RulesStateChanged;
@@ -128,7 +132,6 @@ public class WebGuardService : IDisposable
         _lastHardBlockSignature = ComputeActiveHardBlockSignature();
         SyncHardBlockPoliciesAsync();
 
-        // Pre-warm reusable overlay & initial tab mask pool on UI thread so activation takes ~2ms
         _dispatcher.BeginInvoke(() =>
         {
             if (_disposed) return;
@@ -174,6 +177,19 @@ public class WebGuardService : IDisposable
         _workerThread.Start();
     }
 
+    /// <summary>
+    /// 供「添加已打开网页」等场景预注入标签标题，无需先切进去一次即可立刻遮住后台敏感标签标题。
+    /// </summary>
+    public void PreLearnTabTitle(string ruleId, string tabTitle)
+    {
+        string clean = CleanBrowserTitle(tabTitle);
+        if (!string.IsNullOrWhiteSpace(ruleId) && !string.IsNullOrWhiteSpace(clean) && !IsNewTabTitle(clean))
+        {
+            RememberLearnedTitle(ruleId, clean);
+            _wakeEvent.Set();
+        }
+    }
+
     private void OnWindowActivityObserved(IntPtr hwnd, uint eventType)
     {
         if (_disposed)
@@ -183,23 +199,29 @@ public class WebGuardService : IDisposable
             or Win32.EVENT_OBJECT_NAMECHANGE
             or Win32.EVENT_SYSTEM_MINIMIZESTART)
         {
-            // Instant <1ms wakeup on tab switches or foreground changes!
             _wakeEvent.Set();
         }
-        else if (eventType == Win32.EVENT_OBJECT_LOCATIONCHANGE &&
-                 (hwnd == _lastBrowserHwnd || hwnd == _overlayTargetHwnd))
+        else if (eventType == Win32.EVENT_OBJECT_LOCATIONCHANGE)
         {
-            _wakeEvent.Set();
+            IntPtr lastBrowser = new IntPtr(Interlocked.Read(ref _lastBrowserHwndLong));
+            if (hwnd == lastBrowser || hwnd == _overlayTargetHwnd)
+            {
+                // Hide floating tab masks instantaneously during window drag/resize to eliminate lag ghosting,
+                // then re-snap cleanly 90ms after movement stops.
+                Interlocked.Exchange(ref _tabMaskFreezeUntilTicks, Environment.TickCount64 + 90);
+                _dispatcher.BeginInvoke(DispatcherPriority.Send, HideAllTabMasksOnUi);
+                _wakeEvent.Set();
+            }
         }
     }
 
     public void LockAllWebRules(string reason = "已重新锁定全部网页隐私规则")
     {
-        lock (_unlockedRules)
+        lock (_stateLock)
         {
             _unlockedRules.Clear();
+            _lastMatchedUnlockedRuleIds.Clear();
         }
-        _lastMatchedUnlockedRuleIds.Clear();
         _wakeEvent.Set();
         Log(reason);
         RulesStateChanged?.Invoke();
@@ -226,9 +248,6 @@ public class WebGuardService : IDisposable
         });
     }
 
-    /// <summary>
-    /// 扫描当前所有已打开浏览器窗口的活动网址与全部标签页，供「添加已打开网页」弹窗展示。
-    /// </summary>
     public static Task<List<OpenBrowserTabInfo>> EnumerateOpenBrowserTabsAsync()
     {
         var tcs = new TaskCompletionSource<List<OpenBrowserTabInfo>>();
@@ -263,7 +282,6 @@ public class WebGuardService : IDisposable
                         if (root == null)
                             continue;
 
-                        // 1. Read active tab's exact URL via address bar
                         string activeUrl = string.Empty;
                         var addr = FindAddressBarElement(root, procName);
                         if (addr != null &&
@@ -291,7 +309,6 @@ public class WebGuardService : IDisposable
                             }
                         }
 
-                        // 2. Enumerate all open TabItem entries in the tab strip
                         var tabItems = root.FindAll(
                             TreeScope.Descendants,
                             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
@@ -305,7 +322,6 @@ public class WebGuardService : IDisposable
                                 if (string.IsNullOrWhiteSpace(cleanTabTitle) || IsNewTabTitle(cleanTabTitle))
                                     continue;
 
-                                // Skip duplicating the active tab if we already added it with its exact domain
                                 if (!string.IsNullOrWhiteSpace(winTitle) &&
                                     !string.IsNullOrWhiteSpace(activeUrl) &&
                                     string.Equals(cleanTabTitle, winTitle, StringComparison.OrdinalIgnoreCase))
@@ -336,7 +352,6 @@ public class WebGuardService : IDisposable
                     }
                     catch
                     {
-                        // Fallback to window title if UIA fails for this window
                         if (!string.IsNullOrWhiteSpace(winTitle) && !IsNewTabTitle(winTitle))
                         {
                             string keyword = ExtractConciseKeyword(winTitle);
@@ -357,7 +372,7 @@ public class WebGuardService : IDisposable
             }
             catch
             {
-                // Return whatever we gathered
+                // Return gathered results
             }
 
             tcs.TrySetResult(results);
@@ -389,7 +404,33 @@ public class WebGuardService : IDisposable
         if (string.IsNullOrWhiteSpace(normTarget) || string.IsNullOrWhiteSpace(normPattern))
             return false;
 
+        if (IsDomainOrPathPattern(rulePattern))
+        {
+            return MatchesDomainOrPathUrl(redirectUrl, rulePattern);
+        }
+
         return normTarget.Contains(normPattern, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private List<WebGuardRule> GetRulesSnapshotSafe()
+    {
+        // Defensive copy tolerant of concurrent UI list modifications
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                return _configService.Config.WebRules.ToList();
+            }
+            catch (InvalidOperationException)
+            {
+                Thread.Sleep(5);
+            }
+            catch (ArgumentException)
+            {
+                Thread.Sleep(5);
+            }
+        }
+        return new List<WebGuardRule>();
     }
 
     private void MonitorLoop(CancellationToken token)
@@ -402,7 +443,6 @@ public class WebGuardService : IDisposable
         {
             try
             {
-                // Event-driven wakeup (<1ms on tab switch) with 140ms fallback heartbeat
                 _wakeEvent.WaitOne(140);
                 if (token.IsCancellationRequested)
                     break;
@@ -421,7 +461,8 @@ public class WebGuardService : IDisposable
                     foreach (IntPtr stale in _addressBarCache.Keys.Where(h => !Win32.IsWindow(h)).ToList())
                     {
                         _addressBarCache.Remove(stale);
-                        _redirectCooldownUntilTicks.Remove(stale);
+                        _redirectCooldownUntilTicks.TryRemove(stale, out _);
+                        _lastCommittedPageByHwnd.TryRemove(stale, out _);
                     }
                 }
 
@@ -469,39 +510,51 @@ public class WebGuardService : IDisposable
                     continue;
                 }
 
-                bool sameBrowserAsBefore = fgHwnd == _lastBrowserHwnd;
-                _lastBrowserHwnd = fgHwnd;
+                IntPtr prevBrowser = new IntPtr(Interlocked.Exchange(ref _lastBrowserHwndLong, fgHwnd.ToInt64()));
+                bool sameBrowserAsBefore = fgHwnd == prevBrowser;
 
                 if (_redirectCooldownUntilTicks.TryGetValue(fgHwnd, out long cooldownUntil) && nowTicks < cooldownUntil)
                 {
                     continue;
                 }
 
-                var (url, addressBarHasFocus) = TryReadBrowserUrl(fgHwnd, browserName);
-
-                // Never intercept while user is actively typing/autocompleting in the address bar!
-                if (addressBarHasFocus)
-                {
-                    // Still keep background sensitive tab masks updated while user types in a new tab
-                    if (_configService.Config.HideSensitiveTabTitles && nowTicks >= nextTabMaskScanTicks)
-                    {
-                        nextTabMaskScanTicks = nowTicks + 180;
-                        UpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks);
-                    }
-                    continue;
-                }
-
+                var (rawAddressUrl, addressBarHasFocus) = TryReadBrowserUrl(fgHwnd, browserName);
                 string rawTitle = Win32.GetWindowTitle(fgHwnd);
                 string cleanTitle = CleanBrowserTitle(rawTitle);
 
-                if (auditVisits && (!string.IsNullOrWhiteSpace(url) || !string.IsNullOrWhiteSpace(cleanTitle)))
+                string evalUrl = rawAddressUrl;
+                string evalTitle = rawTitle;
+
+                if (addressBarHasFocus)
                 {
-                    RecordVisitIfChanged(browserName, url, cleanTitle, nowTicks);
+                    // Distinguish "actively typing a new URL draft" vs "sitting on an already-loaded sensitive page and clicking address bar"
+                    if (_lastCommittedPageByHwnd.TryGetValue(fgHwnd, out var committed) &&
+                        !string.IsNullOrWhiteSpace(committed.Url) &&
+                        AreSameCommittedUrl(rawAddressUrl, committed.Url))
+                    {
+                        // User merely clicked the address bar of an already loaded page -> still enforce relock!
+                        evalUrl = committed.Url;
+                        evalTitle = committed.CleanTitle;
+                    }
+                    else
+                    {
+                        // User is genuinely typing/autocompleting a new URL -> never pop unlock dialog before Enter!
+                        MaybeUpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks, ref nextTabMaskScanTicks);
+                        continue;
+                    }
+                }
+                else
+                {
+                    _lastCommittedPageByHwnd[fgHwnd] = (rawAddressUrl, cleanTitle);
                 }
 
-                var matchedRules = FindAllMatchingRules(activeRules, url, rawTitle);
+                if (auditVisits && (!string.IsNullOrWhiteSpace(evalUrl) || !string.IsNullOrWhiteSpace(cleanTitle)))
+                {
+                    RecordVisitIfChanged(browserName, evalUrl, cleanTitle, nowTicks);
+                }
 
-                // Learn clean tab title for matched rules so background tab-strip masking works even for domain-only rules!
+                var matchedRules = FindAllMatchingRules(activeRules, evalUrl, evalTitle);
+
                 if (!string.IsNullOrWhiteSpace(cleanTitle) && !IsNewTabTitle(cleanTitle))
                 {
                     foreach (var r in matchedRules)
@@ -513,50 +566,36 @@ public class WebGuardService : IDisposable
                 // 1. Silent MonitorAlertOnly rules
                 foreach (var alertRule in matchedRules.Where(r => r.Mode == WebRuleMode.MonitorAlertOnly))
                 {
-                    RecordMonitorAlertIfDue(alertRule, browserName, url, cleanTitle, nowTicks);
+                    RecordMonitorAlertIfDue(alertRule, browserName, evalUrl, cleanTitle, nowTicks);
                 }
 
                 // 2. Enforceable rules
                 var enforceableMatches = matchedRules.Where(r => r.Mode != WebRuleMode.MonitorAlertOnly).ToList();
                 var currentMatchedIds = new HashSet<string>(enforceableMatches.Select(r => r.Id), StringComparer.OrdinalIgnoreCase);
 
-                // 0ms immediate relock when user switched to another tab inside the same browser!
                 ProcessRelockOnTabLeave(currentMatchedIds, isSameBrowserTabSwitch: sameBrowserAsBefore, fgIsOwnProcess: false, nowTicks);
 
                 WebGuardRule? matchedRule = enforceableMatches.FirstOrDefault();
                 if (matchedRule == null)
                 {
                     _dispatcher.BeginInvoke(DispatcherPriority.Send, HideWebOverlayOnUi);
-
-                    // Update Solution 1 click-through masks over any background sensitive tabs
-                    if (_configService.Config.HideSensitiveTabTitles && nowTicks >= nextTabMaskScanTicks)
-                    {
-                        nextTabMaskScanTicks = nowTicks + 160;
-                        UpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks);
-                    }
-                    else if (!_configService.Config.HideSensitiveTabTitles)
-                    {
-                        _dispatcher.BeginInvoke(HideAllTabMasksOnUi);
-                    }
+                    MaybeUpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks, ref nextTabMaskScanTicks);
                     continue;
                 }
 
                 if (IsRuleTemporarilyUnlocked(matchedRule.Id, nowTicks))
                 {
-                    _lastMatchedUnlockedRuleIds.Add(matchedRule.Id);
-                    _dispatcher.BeginInvoke(DispatcherPriority.Send, HideWebOverlayOnUi);
-
-                    if (_configService.Config.HideSensitiveTabTitles && nowTicks >= nextTabMaskScanTicks)
+                    lock (_stateLock)
                     {
-                        nextTabMaskScanTicks = nowTicks + 160;
-                        UpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks);
+                        _lastMatchedUnlockedRuleIds.Add(matchedRule.Id);
                     }
+                    _dispatcher.BeginInvoke(DispatcherPriority.Send, HideWebOverlayOnUi);
+                    MaybeUpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks, ref nextTabMaskScanTicks);
                     continue;
                 }
 
-                // Matched a locked/blocked page -> hide small tab masks and instantaneously show pre-warmed full overlay
                 _dispatcher.BeginInvoke(DispatcherPriority.Send, HideAllTabMasksOnUi);
-                string displayTarget = !string.IsNullOrWhiteSpace(url) ? url : cleanTitle;
+                string displayTarget = !string.IsNullOrWhiteSpace(evalUrl) ? evalUrl : cleanTitle;
 
                 if (matchedRule.Mode == WebRuleMode.DirectIntercept)
                 {
@@ -574,10 +613,32 @@ public class WebGuardService : IDisposable
         }
     }
 
-    /// <summary>
-    /// 方案 1：扫描当前前台浏览器的标签栏 TabItem，找出命中敏感规则（或命中已学习标题）的后台标签页，
-    /// 用鼠标穿透小遮罩条精准盖住其标题文字。
-    /// </summary>
+    private void MaybeUpdateBackgroundTabMasks(IntPtr fgHwnd, List<WebGuardRule> activeRules, long nowTicks, ref long nextTabMaskScanTicks)
+    {
+        if (!_configService.Config.HideSensitiveTabTitles)
+        {
+            _dispatcher.BeginInvoke(HideAllTabMasksOnUi);
+            return;
+        }
+
+        long freezeUntil = Interlocked.Read(ref _tabMaskFreezeUntilTicks);
+        if (nowTicks < freezeUntil)
+            return;
+
+        if (nowTicks >= nextTabMaskScanTicks)
+        {
+            nextTabMaskScanTicks = nowTicks + 140;
+            UpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks);
+        }
+    }
+
+    private static bool AreSameCommittedUrl(string a, string b)
+    {
+        string na = WebPolicyService.NormalizeForBrowserPolicy(a);
+        string nb = WebPolicyService.NormalizeForBrowserPolicy(b);
+        return !string.IsNullOrWhiteSpace(na) && string.Equals(na, nb, StringComparison.OrdinalIgnoreCase);
+    }
+
     private void UpdateBackgroundTabMasks(IntPtr browserHwnd, List<WebGuardRule> activeRules, long nowTicks)
     {
         var maskRules = activeRules.Where(r => r.Mode != WebRuleMode.MonitorAlertOnly).ToList();
@@ -592,13 +653,7 @@ public class WebGuardService : IDisposable
         try
         {
             var root = AutomationElement.FromHandle(browserHwnd);
-            if (root == null)
-            {
-                _dispatcher.BeginInvoke(HideAllTabMasksOnUi);
-                return;
-            }
-
-            if (!Win32.TryGetAccurateWindowRect(browserHwnd, out var winRect))
+            if (root == null || !Win32.TryGetAccurateWindowRect(browserHwnd, out var winRect))
             {
                 _dispatcher.BeginInvoke(HideAllTabMasksOnUi);
                 return;
@@ -635,7 +690,6 @@ public class WebGuardService : IDisposable
                     if (hitRule == null)
                         continue;
 
-                    // Do not mask the currently selected tab if the user just unlocked it
                     if (isSelected && IsRuleTemporarilyUnlocked(hitRule.Id, nowTicks))
                         continue;
 
@@ -643,7 +697,6 @@ public class WebGuardService : IDisposable
                     if (r.IsEmpty || r.Width < 36 || r.Height < 14)
                         continue;
 
-                    // Scale margins proportionally to actual physical tab height (fixes 125%/150%/200% high-DPI screens!)
                     double dpiScale = Math.Clamp(r.Height / 36.0, 0.85, 3.0);
                     int padLeft = (int)Math.Round(5 * dpiScale);
                     int padTop = (int)Math.Round(2 * dpiScale);
@@ -675,12 +728,13 @@ public class WebGuardService : IDisposable
             // Ignore transient UIA errors
         }
 
-        _dispatcher.BeginInvoke(DispatcherPriority.Send, () => ApplyTabMasksOnUi(rectsToMask));
+        _dispatcher.BeginInvoke(DispatcherPriority.Send, () => ApplyTabMasksOnUi(browserHwnd, rectsToMask));
     }
 
-    private void ApplyTabMasksOnUi(List<(int Left, int Top, int Width, int Height)> rects)
+    private void ApplyTabMasksOnUi(IntPtr browserHwnd, List<(int Left, int Top, int Width, int Height)> rects)
     {
-        if (_disposed || rects.Count == 0 || _promptInFlight || _overlayTargetHwnd != IntPtr.Zero)
+        if (_disposed || rects.Count == 0 || _promptInFlight || _overlayTargetHwnd != IntPtr.Zero ||
+            Win32.GetForegroundWindow() != browserHwnd)
         {
             HideAllTabMasksOnUi();
             return;
@@ -698,7 +752,7 @@ public class WebGuardService : IDisposable
             if (i < rects.Count)
             {
                 var (l, t, w, h) = rects[i];
-                _tabMaskPool[i].ShowAtPixelRect(l, t, w, h);
+                _tabMaskPool[i].ShowAtPixelRect(browserHwnd, l, t, w, h);
             }
             else if (_tabMaskPool[i].IsVisible)
             {
@@ -727,7 +781,7 @@ public class WebGuardService : IDisposable
                 set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 _learnedTabTitlesByRule[ruleId] = set;
             }
-            if (set.Count > 8)
+            if (set.Count > 10)
                 set.Clear();
             set.Add(cleanTitle);
         }
@@ -738,26 +792,29 @@ public class WebGuardService : IDisposable
         foreach (var rule in rules)
         {
             string rawPat = rule.Pattern.Trim();
-            string cleanPat = WebPolicyService.NormalizeForBrowserPolicy(rawPat).TrimStart('*').TrimStart('.');
+            if (string.IsNullOrWhiteSpace(rawPat))
+                continue;
 
-            if (!string.IsNullOrWhiteSpace(rawPat) &&
-                cleanTabTitle.Contains(rawPat, StringComparison.OrdinalIgnoreCase))
+            // 1. Keyword rule: directly matches tab title
+            if (!IsDomainOrPathPattern(rawPat))
             {
-                return rule;
+                if (cleanTabTitle.Contains(rawPat, StringComparison.OrdinalIgnoreCase))
+                    return rule;
             }
-
-            // Match domain base name (e.g. "bilibili" from "bilibili.com")
-            if (!string.IsNullOrWhiteSpace(cleanPat) && cleanPat.Contains('.'))
+            else
             {
-                string firstLabel = cleanPat.Split('.')[0];
-                if (firstLabel.Length >= 4 && firstLabel != "www" && firstLabel != "mail" &&
-                    cleanTabTitle.Contains(firstLabel, StringComparison.OrdinalIgnoreCase))
+                // 2. Domain rule: match full domain string in title (avoids false positives like "news" from news.163.com)
+                string cleanDomain = WebPolicyService.NormalizeForBrowserPolicy(rawPat).TrimStart('*').TrimStart('.');
+                int slash = cleanDomain.IndexOf('/');
+                if (slash > 0) cleanDomain = cleanDomain[..slash];
+                if (!string.IsNullOrWhiteSpace(cleanDomain) &&
+                    cleanTabTitle.Contains(cleanDomain, StringComparison.OrdinalIgnoreCase))
                 {
                     return rule;
                 }
             }
 
-            // Match titles learned dynamically when user visited the domain!
+            // 3. Match titles learned dynamically when visiting the domain or pre-injected via OpenTabPicker
             lock (_learnedTabTitlesByRule)
             {
                 if (_learnedTabTitlesByRule.TryGetValue(rule.Id, out var learned))
@@ -779,28 +836,32 @@ public class WebGuardService : IDisposable
 
     private void ProcessRelockOnTabLeave(HashSet<string>? currentMatchedRuleIds, bool isSameBrowserTabSwitch, bool fgIsOwnProcess, long nowTicks)
     {
-        if (_lastMatchedUnlockedRuleIds.Count == 0)
-            return;
-
-        // Do not relock during the brief millisecond focus transition when our own UnlockWindow closes
         if (fgIsOwnProcess)
             return;
 
-        foreach (string prevRuleId in _lastMatchedUnlockedRuleIds.ToList())
+        List<string> snapshot;
+        lock (_stateLock)
+        {
+            if (_lastMatchedUnlockedRuleIds.Count == 0)
+                return;
+            snapshot = _lastMatchedUnlockedRuleIds.ToList();
+        }
+
+        var rulesSnapshot = GetRulesSnapshotSafe();
+
+        foreach (string prevRuleId in snapshot)
         {
             if (currentMatchedRuleIds != null && currentMatchedRuleIds.Contains(prevRuleId))
                 continue;
 
-            var rule = _configService.Config.WebRules.FirstOrDefault(r =>
+            var rule = rulesSnapshot.FirstOrDefault(r =>
                 string.Equals(r.Id, prevRuleId, StringComparison.OrdinalIgnoreCase));
 
             bool shouldRelock = false;
-            lock (_unlockedRules)
+            lock (_stateLock)
             {
                 if (_unlockedRules.TryGetValue(prevRuleId, out var state))
                 {
-                    // 0ms instant relock when switching to another tab inside the same browser;
-                    // brief 600ms focus-settle grace only when leaving browser to another app
                     long requiredGraceMs = isSameBrowserTabSwitch ? 0 : 600;
                     if (rule is { RelockOnTabLeave: true } && (nowTicks - state.UnlockedAtTicks) >= requiredGraceMs)
                     {
@@ -808,9 +869,8 @@ public class WebGuardService : IDisposable
                         shouldRelock = true;
                     }
                 }
+                _lastMatchedUnlockedRuleIds.Remove(prevRuleId);
             }
-
-            _lastMatchedUnlockedRuleIds.Remove(prevRuleId);
 
             if (shouldRelock && rule != null)
             {
@@ -825,7 +885,8 @@ public class WebGuardService : IDisposable
         bool configChanged = false;
         long utcNowTicks = DateTime.UtcNow.Ticks;
 
-        foreach (var rule in _configService.Config.WebRules)
+        var rulesSnapshot = GetRulesSnapshotSafe();
+        foreach (var rule in rulesSnapshot)
         {
             if (rule.TempAllowUntilUtcTicks > 0 && utcNowTicks >= rule.TempAllowUntilUtcTicks)
             {
@@ -849,7 +910,7 @@ public class WebGuardService : IDisposable
             SyncHardBlockPoliciesAsync();
             _dispatcher.BeginInvoke(() =>
             {
-                foreach (var r in _configService.Config.WebRules) r.NotifyStatusChanged();
+                foreach (var r in GetRulesSnapshotSafe()) r.NotifyStatusChanged();
                 RulesStateChanged?.Invoke();
             });
         }
@@ -858,7 +919,7 @@ public class WebGuardService : IDisposable
     private string ComputeActiveHardBlockSignature()
     {
         DateTime localNow = DateTime.Now;
-        var activeIds = _configService.Config.WebRules
+        var activeIds = GetRulesSnapshotSafe()
             .Where(r => r.Mode == WebRuleMode.HardBlock &&
                         !r.IsTemporarilyAllowed &&
                         IsRuleActiveBySchedule(_configService.Config, r, localNow))
@@ -869,35 +930,102 @@ public class WebGuardService : IDisposable
 
     private List<WebGuardRule> GetActiveEvaluationRules(DateTime localNow)
     {
-        return _configService.Config.WebRules
+        return GetRulesSnapshotSafe()
             .Where(r => !string.IsNullOrWhiteSpace(r.Pattern) &&
                         !r.IsTemporarilyAllowed &&
                         IsRuleActiveBySchedule(_configService.Config, r, localNow))
             .ToList();
     }
 
+    /// <summary>
+    /// 判断规则是「域名/路径规则」（如 ithome.com、mail.google.com/mail）还是「标题/通用关键词规则」（如 IT之家、工资表）。
+    /// </summary>
+    public static bool IsDomainOrPathPattern(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        string s = raw.Trim();
+        if (s.Any(char.IsWhiteSpace))
+            return false;
+
+        // Contains non-ASCII (e.g. Chinese keywords) -> treat as title/general keyword
+        if (s.Any(c => c > 127))
+            return false;
+
+        string stripped = WebPolicyService.NormalizeForBrowserPolicy(s).TrimStart('*').TrimStart('.');
+        int slash = stripped.IndexOf('/');
+        string hostPart = slash > 0 ? stripped[..slash] : stripped;
+        return hostPart.Contains('.') && hostPart.Length >= 4;
+    }
+
+    /// <summary>
+    /// 严格按 Host 后缀 + 可选 Path 前缀匹配 URL，彻底忽略 ?q=... 搜索参数，防止搜索该域名时误锁搜索引擎页面。
+    /// </summary>
+    private static bool MatchesDomainOrPathUrl(string rawUrl, string rawPattern)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl))
+            return false;
+
+        string normUrl = Win32.NormalizeRedirectUrl(rawUrl);
+        if (!Uri.TryCreate(normUrl, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
+            return false;
+
+        string pat = WebPolicyService.NormalizeForBrowserPolicy(rawPattern).TrimStart('*').TrimStart('.');
+        if (string.IsNullOrWhiteSpace(pat))
+            return false;
+
+        string patHost = pat;
+        string? patPath = null;
+        int slash = pat.IndexOf('/');
+        if (slash > 0)
+        {
+            patHost = pat[..slash];
+            patPath = pat[slash..].TrimEnd('*');
+        }
+
+        if (patHost.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+        {
+            patHost = patHost[4..];
+        }
+
+        string actualHost = uri.Host.ToLowerInvariant();
+        bool hostMatch = actualHost.Equals(patHost, StringComparison.OrdinalIgnoreCase) ||
+                         actualHost.EndsWith("." + patHost, StringComparison.OrdinalIgnoreCase);
+        if (!hostMatch)
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(patPath))
+        {
+            return uri.AbsolutePath.StartsWith(patPath, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return true;
+    }
+
     private static List<WebGuardRule> FindAllMatchingRules(List<WebGuardRule> rules, string url, string title)
     {
         var matches = new List<WebGuardRule>();
-        string normUrl = WebPolicyService.NormalizeForBrowserPolicy(url);
 
         foreach (var rule in rules)
         {
-            string pattern = WebPolicyService.NormalizeForBrowserPolicy(rule.Pattern);
             string rawPattern = rule.Pattern.Trim();
+            if (string.IsNullOrWhiteSpace(rawPattern))
+                continue;
 
-            bool hit = false;
-            if (!string.IsNullOrWhiteSpace(pattern) && !string.IsNullOrWhiteSpace(normUrl))
+            bool hit;
+            if (IsDomainOrPathPattern(rawPattern))
             {
-                string cleanPat = pattern.TrimStart('*').TrimStart('.');
-                if (normUrl.Contains(cleanPat, StringComparison.OrdinalIgnoreCase))
-                    hit = true;
+                // Strict Host + Path match only -> searching "ithome.com" on Google/Baidu will NOT false-trigger!
+                hit = MatchesDomainOrPathUrl(url, rawPattern);
             }
-
-            if (!hit && !string.IsNullOrWhiteSpace(rawPattern) && !string.IsNullOrWhiteSpace(title))
+            else
             {
-                if (title.Contains(rawPattern, StringComparison.OrdinalIgnoreCase))
-                    hit = true;
+                // Keyword rule -> match title or normalized URL
+                hit = (!string.IsNullOrWhiteSpace(title) &&
+                       title.Contains(rawPattern, StringComparison.OrdinalIgnoreCase)) ||
+                      (!string.IsNullOrWhiteSpace(url) &&
+                       url.Contains(rawPattern, StringComparison.OrdinalIgnoreCase));
             }
 
             if (hit)
@@ -910,7 +1038,7 @@ public class WebGuardService : IDisposable
 
     private bool IsRuleTemporarilyUnlocked(string ruleId, long nowTicks)
     {
-        lock (_unlockedRules)
+        lock (_stateLock)
         {
             if (_unlockedRules.TryGetValue(ruleId, out var state))
             {
@@ -981,11 +1109,11 @@ public class WebGuardService : IDisposable
                 {
                     long nowTicks = Environment.TickCount64;
                     int durationSec = Math.Max(30, rule.UnlockDurationSeconds);
-                    lock (_unlockedRules)
+                    lock (_stateLock)
                     {
                         _unlockedRules[rule.Id] = (nowTicks, nowTicks + durationSec * 1000L);
+                        _lastMatchedUnlockedRuleIds.Add(rule.Id);
                     }
-                    _lastMatchedUnlockedRuleIds.Add(rule.Id);
                     _auditLogService.Record(AuditLevel.Info, "网页隐私锁", $"已验证解锁受保护网页「{rule.Name}」({browserName}: {Truncate(displayTarget, 80)})");
                 }
 
@@ -1296,7 +1424,6 @@ public class WebGuardService : IDisposable
             return string.Empty;
 
         string s = raw.Trim();
-        // Strip Chrome/Edge memory usage / tab status suffixes like " - 内存使用量：85 MB"
         int memIdx = s.IndexOf(" - 内存使用量", StringComparison.Ordinal);
         if (memIdx > 0) s = s[..memIdx];
         int memEnIdx = s.IndexOf(" - Memory usage", StringComparison.OrdinalIgnoreCase);
@@ -1344,7 +1471,6 @@ public class WebGuardService : IDisposable
 
     private static string ExtractConciseKeyword(string cleanTitle)
     {
-        // Prefer concise brand/page segment before common separators when title is long
         if (cleanTitle.Length <= 24)
             return cleanTitle;
 

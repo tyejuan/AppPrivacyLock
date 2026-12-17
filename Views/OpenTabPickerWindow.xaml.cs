@@ -11,6 +11,7 @@ public partial class OpenTabPickerWindow : Window
 {
     private List<OpenBrowserTabInfo> _allTabs = new();
     public List<WebGuardRule> CreatedRules { get; } = new();
+    public Dictionary<string, string> SourceTitlesByRuleId { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public OpenTabPickerWindow()
     {
@@ -94,13 +95,14 @@ public partial class OpenTabPickerWindow : Window
 
         bool relockOnLeave = RelockOnLeaveCheckBox.IsChecked == true;
         CreatedRules.Clear();
+        SourceTitlesByRuleId.Clear();
 
         foreach (var tab in selected)
         {
             if (string.IsNullOrWhiteSpace(tab.SuggestedPattern))
                 continue;
 
-            CreatedRules.Add(new WebGuardRule
+            var rule = new WebGuardRule
             {
                 Name = tab.SuggestedName,
                 Pattern = tab.SuggestedPattern,
@@ -112,7 +114,12 @@ public partial class OpenTabPickerWindow : Window
                 UnlockDurationSeconds = 300,
                 RelockOnTabLeave = relockOnLeave,
                 IsEnabled = true
-            });
+            };
+            CreatedRules.Add(rule);
+            if (!string.IsNullOrWhiteSpace(tab.Title))
+            {
+                SourceTitlesByRuleId[rule.Id] = tab.Title;
+            }
         }
 
         DialogResult = CreatedRules.Count > 0;

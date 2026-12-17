@@ -102,6 +102,7 @@ public class AppGuardService : IDisposable
 
         _maintenanceTimer.Start();
         _overlaySyncTimer.Start();
+        _lastEffectiveScheduleSignature = ComputeEffectiveScheduleSignature(DateTime.Now);
 
         // Pre-warm reusable UnlockWindow so popping up takes < 2ms with zero loading animation
         _reusableUnlockWindow = new UnlockWindow(_configService, _helloService, _auditLogService, reusableMode: true);

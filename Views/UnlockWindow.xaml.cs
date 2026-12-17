@@ -23,13 +23,15 @@ public partial class UnlockWindow : Window
     private bool _isVerifyingHello;
     private bool _isClosed;
     private bool _allowActualClose;
+    private bool _helloChecked;
+    private bool _helloHardwareAvailable;
     private int _sessionId;
     private TaskCompletionSource<bool>? _pendingTcs;
 
     public bool IsAuthenticated { get; private set; }
 
     /// <summary>
-    /// 常规一次性弹窗构造函数（用于启动拦截和设置界面模态弹窗）
+    /// 常规一次性弹窗构造函数（用于启动拦截、卸载/升级维护与设置界面模态弹窗）
     /// </summary>
     public UnlockWindow(
         ConfigService configService,
@@ -43,7 +45,7 @@ public partial class UnlockWindow : Window
     }
 
     /// <summary>
-    /// 热预热可复用构造函数（常驻内存，切换目标时毫秒级无动画瞬间弹出）
+    /// 热预热可复用构造函数（方案 B 极简单行 Spotlight 浮条，毫秒级无动画瞬间弹出）
     /// </summary>
     public UnlockWindow(
         ConfigService configService,
@@ -93,9 +95,6 @@ public partial class UnlockWindow : Window
         Win32.EnableNativeRoundedBorder(hwnd);
     }
 
-    /// <summary>
-    /// 后台静默预热窗口句柄、WPF 布局和图形资源，避免首次拦截时出现任何加载延迟。
-    /// </summary>
     public void PreWarm()
     {
         if (!_reusableMode || _isClosed)
@@ -111,11 +110,29 @@ public partial class UnlockWindow : Window
         Hide();
         ShowActivated = true;
         ShowInTaskbar = true;
+
+        _ = RefreshHelloAvailabilityAsync();
     }
 
-    /// <summary>
-    /// 无动画瞬间弹出并等待身份验证结果（自动在目标窗口或当前鼠标所在显示器居中并抢占键盘焦点）。
-    /// </summary>
+    private async Task RefreshHelloAvailabilityAsync()
+    {
+        try
+        {
+            var (available, _) = await _helloService.CheckAvailabilityAsync();
+            _helloHardwareAvailable = available;
+            _helloChecked = true;
+            if (!_isClosed && IsVisible)
+            {
+                UpdateHelloAndPasswordControlsVisibility();
+            }
+        }
+        catch
+        {
+            _helloHardwareAvailable = false;
+            _helloChecked = true;
+        }
+    }
+
     public Task<bool> PromptInstantAsync(string targetTitle, string reasonMessage, IntPtr targetHwnd = default)
     {
         _sessionId++;
@@ -143,7 +160,7 @@ public partial class UnlockWindow : Window
 
         if (_configService.Config.EnableWindowsHello && _configService.Config.AutoTriggerWindowsHello)
         {
-            _ = TryWindowsHelloAsync(_sessionId);
+            _ = TryAutoHelloIfAvailableAsync(_sessionId);
         }
 
         return _pendingTcs.Task;
@@ -180,28 +197,65 @@ public partial class UnlockWindow : Window
         _targetTitle = targetTitle;
         _reasonMessage = reasonMessage;
 
-        TitleText.Text = $"{targetTitle} 已锁定";
-        SubtitleText.Text = reasonMessage;
         PasswordInput.Clear();
+        PasswordPlaceholder.Visibility = Visibility.Visible;
         RecoveryKeyInput.Clear();
         RecoveryPanel.Visibility = Visibility.Collapsed;
         HideError();
 
-        bool enableHello = _configService.Config.EnableWindowsHello;
+        UpdateHelloAndPasswordControlsVisibility();
+    }
+
+    private void UpdateHelloAndPasswordControlsVisibility()
+    {
+        bool enableHelloSetting = _configService.Config.EnableWindowsHello;
         bool hasPassword = _configService.HasPassword();
 
-        HelloButton.Visibility = enableHello ? Visibility.Visible : Visibility.Collapsed;
-        PasswordDivider.Visibility = (enableHello && hasPassword) ? Visibility.Visible : Visibility.Collapsed;
-        PasswordInput.Visibility = hasPassword ? Visibility.Visible : Visibility.Collapsed;
-        UnlockPasswordButton.Visibility = hasPassword ? Visibility.Visible : Visibility.Collapsed;
+        // Hide Windows Hello button cleanly when hardware is confirmed unavailable AND a password is set
+        bool showHello = enableHelloSetting && (!_helloChecked || _helloHardwareAvailable || !hasPassword);
+
+        if (hasPassword)
+        {
+            PasswordInputContainer.Visibility = Visibility.Visible;
+            UnlockPasswordButton.Visibility = Visibility.Visible;
+            HelloFullButton.Visibility = Visibility.Collapsed;
+
+            HelloButton.Visibility = showHello ? Visibility.Visible : Visibility.Collapsed;
+            LockBadge.Visibility = showHello ? Visibility.Collapsed : Visibility.Visible;
+            FooterHintText.Text = showHello
+                ? "点左侧指纹刷 Windows Hello · Esc 取消"
+                : "输入密码按回车解锁 · Esc 取消";
+        }
+        else if (showHello)
+        {
+            PasswordInputContainer.Visibility = Visibility.Collapsed;
+            UnlockPasswordButton.Visibility = Visibility.Collapsed;
+            HelloButton.Visibility = Visibility.Collapsed;
+            LockBadge.Visibility = Visibility.Visible;
+            HelloFullButton.Visibility = Visibility.Visible;
+            FooterHintText.Text = "按 Esc 取消";
+        }
+        else
+        {
+            PasswordInputContainer.Visibility = Visibility.Collapsed;
+            UnlockPasswordButton.Visibility = Visibility.Collapsed;
+            HelloButton.Visibility = Visibility.Collapsed;
+            LockBadge.Visibility = Visibility.Visible;
+            HelloFullButton.Visibility = Visibility.Collapsed;
+            FooterHintText.Text = "按 Esc 取消";
+            ShowError("尚未配置独立密码且未启用 Windows Hello，请在主界面设置密码。");
+        }
+
         ForgotPasswordButton.Visibility = (hasPassword && _configService.HasRecoveryKey())
             ? Visibility.Visible
             : Visibility.Collapsed;
+    }
 
-        if (!enableHello && !hasPassword)
-        {
-            ShowError("尚未配置独立密码且未启用 Windows Hello，请在主界面设置密码。");
-        }
+    private void PasswordInput_PasswordChanged(object sender, RoutedEventArgs e)
+    {
+        PasswordPlaceholder.Visibility = string.IsNullOrEmpty(PasswordInput.Password)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void CenterOnRelevantMonitor(IntPtr targetHwnd)
@@ -222,7 +276,7 @@ public partial class UnlockWindow : Window
             double areaW = bottomRight.X - topLeft.X;
             double areaH = bottomRight.Y - topLeft.Y;
             double w = ActualWidth > 0 ? ActualWidth : Width;
-            double h = ActualHeight > 0 ? ActualHeight : 300;
+            double h = ActualHeight > 0 ? ActualHeight : 96;
 
             Left = topLeft.X + (areaW - w) / 2.0;
             Top = topLeft.Y + (areaH - h) / 2.0;
@@ -231,7 +285,7 @@ public partial class UnlockWindow : Window
         {
             Rect area = SystemParameters.WorkArea;
             double w = ActualWidth > 0 ? ActualWidth : Width;
-            double h = ActualHeight > 0 ? ActualHeight : 300;
+            double h = ActualHeight > 0 ? ActualHeight : 96;
             Left = area.Left + (area.Width - w) / 2.0;
             Top = area.Top + (area.Height - h) / 2.0;
         }
@@ -242,6 +296,12 @@ public partial class UnlockWindow : Window
         if (_reusableMode)
             return;
 
+        if (!_helloChecked)
+        {
+            await RefreshHelloAvailabilityAsync();
+        }
+
+        UpdateLayout();
         CenterOnRelevantMonitor(IntPtr.Zero);
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
         Win32.ForceForegroundWindow(hwnd);
@@ -258,8 +318,28 @@ public partial class UnlockWindow : Window
         if (_configService.Config.EnableWindowsHello && _configService.Config.AutoTriggerWindowsHello)
         {
             _sessionId++;
-            await TryWindowsHelloAsync(_sessionId);
+            await TryAutoHelloIfAvailableAsync(_sessionId);
         }
+    }
+
+    private async Task TryAutoHelloIfAvailableAsync(int sessionSnapshot)
+    {
+        if (!_helloChecked)
+        {
+            await RefreshHelloAvailabilityAsync();
+        }
+
+        if (_isClosed || !IsVisible || sessionSnapshot != _sessionId)
+            return;
+
+        // Only auto-trigger Windows Hello if the PC actually has a Hello verification device configured
+        if (!_helloHardwareAvailable)
+        {
+            UpdateHelloAndPasswordControlsVisibility();
+            return;
+        }
+
+        await TryWindowsHelloAsync(sessionSnapshot, isManualClick: false);
     }
 
     private void UnlockWindow_Closing(object? sender, CancelEventArgs e)
@@ -298,7 +378,7 @@ public partial class UnlockWindow : Window
             UnlockPasswordButton.IsEnabled = false;
             RecoveryKeyInput.IsEnabled = false;
             VerifyRecoveryButton.IsEnabled = false;
-            ShowError($"验证连续错误过多，防暴破冷却中：请等待 {remaining} 秒（或改用 Windows Hello 解锁）");
+            ShowError($"验证连续错误过多，请等待 {remaining} 秒后重试");
             if (!_lockoutTimer.IsEnabled)
             {
                 _lockoutTimer.Start();
@@ -320,16 +400,17 @@ public partial class UnlockWindow : Window
 
     private async void HelloButton_Click(object sender, RoutedEventArgs e)
     {
-        await TryWindowsHelloAsync(_sessionId);
+        await TryWindowsHelloAsync(_sessionId, isManualClick: true);
     }
 
-    private async Task TryWindowsHelloAsync(int sessionSnapshot)
+    private async Task TryWindowsHelloAsync(int sessionSnapshot, bool isManualClick)
     {
         if (_isVerifyingHello)
             return;
 
         _isVerifyingHello = true;
         HelloButton.IsEnabled = false;
+        HelloFullButton.IsEnabled = false;
 
         try
         {
@@ -351,7 +432,7 @@ public partial class UnlockWindow : Window
                 return;
             }
 
-            if (_configService.GetRemainingLockoutSeconds() <= 0)
+            if (isManualClick && _configService.GetRemainingLockoutSeconds() <= 0)
             {
                 ShowError(result.Message);
             }
@@ -367,6 +448,7 @@ public partial class UnlockWindow : Window
             if (!_isClosed)
             {
                 HelloButton.IsEnabled = true;
+                HelloFullButton.IsEnabled = true;
             }
         }
     }
@@ -428,8 +510,8 @@ public partial class UnlockWindow : Window
                     $"尝试解锁「{_targetTitle}」时输入了错误密码（当前连续失败 {fails} 次）");
                 int leftBeforeLock = Math.Max(0, 5 - fails);
                 ShowError(leftBeforeLock > 0
-                    ? $"密码错误，请重新输入（再错 {leftBeforeLock} 次将触发防暴破冷却）。"
-                    : "密码错误，请重新输入。");
+                    ? $"密码错误（再错 {leftBeforeLock} 次将触发冷却）"
+                    : "密码错误，请重新输入");
                 PasswordInput.Focus();
             }
         }
@@ -493,7 +575,7 @@ public partial class UnlockWindow : Window
             }
             else
             {
-                ShowError("应急恢复密钥不正确，请核对后重试。");
+                ShowError("应急恢复密钥不正确，请核对后重试");
                 RecoveryKeyInput.Focus();
             }
             return;
@@ -501,8 +583,6 @@ public partial class UnlockWindow : Window
 
         _configService.ResetPasswordFailures();
 
-        // In maintenance/read-only mode (--verify-uninstall / --verify-upgrade), config.dat is locked by the running tray app.
-        // Authorize directly without pretending to overwrite the password file.
         if (_configService.IsReadOnlyMode)
         {
             System.Windows.MessageBox.Show(
@@ -522,7 +602,6 @@ public partial class UnlockWindow : Window
         };
         if (resetWindow.ShowDialog() == true)
         {
-            // Rotate recovery key immediately after use so old key cannot be reused
             string nextKey = _configService.GenerateAndStoreRecoveryKey();
             _auditLogService?.Record(AuditLevel.Alert, "应急密码重置", "已通过应急恢复密钥重置独立密码并轮换新恢复密钥");
             var keyWindow = new RecoveryKeyWindow(nextKey) { Owner = this, Topmost = true };

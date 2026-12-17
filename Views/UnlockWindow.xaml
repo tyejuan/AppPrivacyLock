@@ -1,13 +1,13 @@
 <Window x:Class="AppPrivacyLock.Views.UnlockWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="身份验证 - 应用隐私锁"
-        Width="396"
+        Title="身份验证"
+        Width="392"
         SizeToContent="Height"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         AllowsTransparency="False"
-        Background="#111722"
+        Background="#111723"
         ResizeMode="NoResize"
         Topmost="True"
         ShowInTaskbar="True">
@@ -19,150 +19,184 @@
                       UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
 
-    <Border Background="#111722"
-            BorderBrush="#293548"
+    <Border Background="#111723"
+            BorderBrush="#27344B"
             BorderThickness="1">
-        <StackPanel Margin="26,24,26,24">
-            <!-- Header -->
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
-                <Border Width="44" Height="44" CornerRadius="12" VerticalAlignment="Center">
-                    <Border.Background>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                            <GradientStop Color="#3B82F6" Offset="0"/>
-                            <GradientStop Color="#1D4ED8" Offset="1"/>
-                        </LinearGradientBrush>
-                    </Border.Background>
-                    <Path Data="{StaticResource IconLock}"
-                          Stroke="White"
-                          StrokeThickness="1.9"
-                          StrokeStartLineCap="Round"
-                          StrokeEndLineCap="Round"
-                          Width="20" Height="20"
-                          Stretch="Uniform"/>
-                </Border>
-                <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
-                    <TextBlock x:Name="TitleText"
-                               Text="已锁定"
-                               Foreground="{StaticResource TextPrimary}"
-                               FontSize="16.5"
-                               FontWeight="SemiBold"
-                               TextTrimming="CharacterEllipsis"
-                               MaxWidth="270"/>
-                    <TextBlock x:Name="SubtitleText"
-                               Text="请验证身份以继续"
-                               Foreground="{StaticResource TextSecondary}"
-                               FontSize="12"
-                               TextTrimming="CharacterEllipsis"
-                               MaxWidth="270"
-                               Margin="0,3,0,0"/>
-                </StackPanel>
-            </StackPanel>
+        <StackPanel Margin="12,12,12,10">
+            <!-- Scheme B: Ultra-clean Spotlight Single-Row Unlock Bar (Zero Title / Zero Privacy Leak) -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
 
-            <!-- Windows Hello Primary CTA -->
-            <Button x:Name="HelloButton"
-                    Style="{StaticResource PrimaryButton}"
-                    Click="HelloButton_Click"
-                    Height="42"
-                    Margin="0,0,0,16">
-                <StackPanel Orientation="Horizontal">
+                <!-- Left: Windows Hello Fingerprint Button (when available) OR Subtle Lock Badge -->
+                <Button x:Name="HelloButton"
+                        Grid.Column="0"
+                        Style="{StaticResource PrimaryButton}"
+                        Click="HelloButton_Click"
+                        Width="40"
+                        Height="40"
+                        Padding="0"
+                        Margin="0,0,8,0"
+                        ToolTip="使用 Windows Hello 解锁">
                     <Path Data="{StaticResource IconFingerprint}"
                           Stroke="White"
-                          StrokeThickness="1.7"
+                          StrokeThickness="1.8"
                           StrokeStartLineCap="Round"
-                          Width="17" Height="17"
-                          Stretch="Uniform"
-                          Margin="0,0,9,0"/>
-                    <TextBlock Text="使用 Windows Hello 解锁" VerticalAlignment="Center"/>
-                </StackPanel>
-            </Button>
+                          Width="18" Height="18"
+                          Stretch="Uniform"/>
+                </Button>
 
-            <!-- Divider -->
-            <Grid x:Name="PasswordDivider" Margin="0,0,0,14">
-                <Border Height="1" Background="#1F293B" VerticalAlignment="Center"/>
-                <TextBlock Text="或输入独立密码"
-                           Foreground="{StaticResource TextMuted}"
-                           FontSize="11.5"
-                           Background="#111722"
-                           Padding="10,0"
-                           HorizontalAlignment="Center"/>
-            </Grid>
+                <Border x:Name="LockBadge"
+                        Grid.Column="0"
+                        Width="38"
+                        Height="40"
+                        CornerRadius="8"
+                        Background="#182131"
+                        BorderBrush="#253147"
+                        BorderThickness="1"
+                        Margin="0,0,8,0"
+                        Visibility="Collapsed">
+                    <Path Data="{StaticResource IconLock}"
+                          Stroke="#60A5FA"
+                          StrokeThickness="1.8"
+                          StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round"
+                          Width="16" Height="16"
+                          Stretch="Uniform"/>
+                </Border>
 
-            <!-- Password Section -->
-            <StackPanel x:Name="PasswordPanel">
-                <PasswordBox x:Name="PasswordInput"
-                             Style="{StaticResource DarkPasswordBox}"
-                             Height="40"
-                             KeyDown="PasswordInput_KeyDown"/>
-
-                <TextBlock x:Name="StatusMessageText"
-                           Text=""
-                           Foreground="{StaticResource DangerFg}"
-                           FontSize="12"
-                           TextWrapping="Wrap"
-                           Margin="0,8,0,0"
-                           Visibility="Collapsed"/>
-
-                <Grid Margin="0,16,0,0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="10"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-
-                    <Button Grid.Column="0"
-                            Content="取消"
-                            Style="{StaticResource SecondaryButton}"
-                            Click="CancelButton_Click"
-                            Height="38"/>
-
-                    <Button Grid.Column="2"
-                            x:Name="UnlockPasswordButton"
-                            Content="密码解锁"
-                            Style="{StaticResource SuccessButton}"
-                            Click="UnlockPasswordButton_Click"
-                            Height="38"/>
+                <!-- Center: Password Input with Clean Placeholder (or Full Hello CTA if no password set) -->
+                <Grid x:Name="PasswordInputContainer" Grid.Column="1">
+                    <PasswordBox x:Name="PasswordInput"
+                                 Style="{StaticResource DarkPasswordBox}"
+                                 Height="40"
+                                 VerticalContentAlignment="Center"
+                                 KeyDown="PasswordInput_KeyDown"
+                                 PasswordChanged="PasswordInput_PasswordChanged"/>
+                    <TextBlock x:Name="PasswordPlaceholder"
+                               Text="输入密码按回车解锁"
+                               Foreground="#64748B"
+                               FontSize="12.5"
+                               VerticalAlignment="Center"
+                               Margin="13,0,10,0"
+                               IsHitTestVisible="False"/>
                 </Grid>
 
-                <!-- Optional Inline Recovery Key Reset -->
-                <Button x:Name="ForgotPasswordButton"
-                        Content="忘记密码？使用应急恢复密钥重置"
-                        Style="{StaticResource GhostButton}"
-                        Click="ForgotPasswordButton_Click"
-                        FontSize="11.5"
-                        Foreground="{StaticResource TextMuted}"
-                        HorizontalAlignment="Center"
-                        Margin="0,12,0,0"
-                        Visibility="Collapsed"/>
+                <Button x:Name="HelloFullButton"
+                        Grid.Column="1"
+                        Grid.ColumnSpan="2"
+                        Style="{StaticResource PrimaryButton}"
+                        Click="HelloButton_Click"
+                        Height="40"
+                        Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal">
+                        <Path Data="{StaticResource IconFingerprint}"
+                              Stroke="White"
+                              StrokeThickness="1.8"
+                              StrokeStartLineCap="Round"
+                              Width="17" Height="17"
+                              Stretch="Uniform"
+                              Margin="0,0,8,0"/>
+                        <TextBlock Text="使用 Windows Hello 解锁" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
 
-                <StackPanel x:Name="RecoveryPanel" Margin="0,12,0,0" Visibility="Collapsed">
-                    <TextBlock Text="输入应急恢复密钥（格式如 APLK-XXXX-XXXX-XXXX-XXXX）"
-                               FontSize="11.5"
-                               Foreground="{StaticResource TextSecondary}"
-                               Margin="0,0,0,6"/>
-                    <TextBox x:Name="RecoveryKeyInput"
-                             Style="{StaticResource DarkTextBox}"
-                             Height="36"
-                             FontFamily="Consolas, Segoe UI"
-                             KeyDown="RecoveryKeyInput_KeyDown"/>
-                    <Grid Margin="0,10,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Button Grid.Column="0"
-                                Content="返回密码登录"
-                                Style="{StaticResource SecondaryButton}"
-                                Click="BackToPasswordButton_Click"
-                                Height="34"/>
-                        <Button x:Name="VerifyRecoveryButton"
-                                Grid.Column="2"
-                                Content="验证并重置密码"
-                                Style="{StaticResource PrimaryButton}"
-                                Click="VerifyRecoveryButton_Click"
-                                Height="34"/>
-                    </Grid>
+                <!-- Right: Instant Unlock Arrow Button -->
+                <Button x:Name="UnlockPasswordButton"
+                        Grid.Column="2"
+                        Style="{StaticResource SuccessButton}"
+                        Click="UnlockPasswordButton_Click"
+                        Width="42"
+                        Height="40"
+                        Padding="0"
+                        Margin="8,0,0,0"
+                        ToolTip="密码解锁 (Enter)">
+                    <Path Data="M5,12 H19 M13,6 L19,12 L13,18"
+                          Stroke="White"
+                          StrokeThickness="2.1"
+                          StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round"
+                          StrokeLineJoin="Round"
+                          Width="16" Height="16"
+                          Stretch="Uniform"/>
+                </Button>
+            </Grid>
+
+            <!-- Inline Error / Brute-Force Cooldown Message (Collapsed unless needed) -->
+            <TextBlock x:Name="StatusMessageText"
+                       Text=""
+                       Foreground="{StaticResource DangerFg}"
+                       FontSize="11.5"
+                       TextWrapping="Wrap"
+                       Margin="4,8,4,0"
+                       Visibility="Collapsed"/>
+
+            <!-- Slim Footer Action Row -->
+            <Grid Margin="4,8,4,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBlock x:Name="FooterHintText"
+                           Grid.Column="0"
+                           Text="按 Esc 取消"
+                           FontSize="11"
+                           Foreground="#64748B"
+                           VerticalAlignment="Center"/>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="ForgotPasswordButton"
+                            Content="忘记密码"
+                            Style="{StaticResource GhostButton}"
+                            Click="ForgotPasswordButton_Click"
+                            FontSize="11"
+                            Foreground="#94A3B8"
+                            Padding="6,2"
+                            Margin="0,0,6,0"
+                            Visibility="Collapsed"/>
+                    <Button Content="取消"
+                            Style="{StaticResource GhostButton}"
+                            Click="CancelButton_Click"
+                            FontSize="11"
+                            Foreground="#94A3B8"
+                            Padding="6,2"/>
                 </StackPanel>
+            </Grid>
+
+            <!-- Expandable Recovery Key Panel (shown only when user clicks "忘记密码") -->
+            <StackPanel x:Name="RecoveryPanel" Margin="2,10,2,2" Visibility="Collapsed">
+                <Border Height="1" Background="#1F293B" Margin="0,0,0,10"/>
+                <TextBlock Text="输入应急恢复密钥（APLK-XXXX-XXXX-XXXX-XXXX）"
+                           FontSize="11.5"
+                           Foreground="{StaticResource TextSecondary}"
+                           Margin="0,0,0,6"/>
+                <TextBox x:Name="RecoveryKeyInput"
+                         Style="{StaticResource DarkTextBox}"
+                         Height="36"
+                         FontFamily="Consolas, Segoe UI"
+                         KeyDown="RecoveryKeyInput_KeyDown"/>
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0"
+                            Content="返回"
+                            Style="{StaticResource SecondaryButton}"
+                            Click="BackToPasswordButton_Click"
+                            Height="34"/>
+                    <Button x:Name="VerifyRecoveryButton"
+                            Grid.Column="2"
+                            Content="验证并重置密码"
+                            Style="{StaticResource PrimaryButton}"
+                            Click="VerifyRecoveryButton_Click"
+                            Height="34"/>
+                </Grid>
             </StackPanel>
         </StackPanel>
     </Border>

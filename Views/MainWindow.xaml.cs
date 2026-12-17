@@ -1641,13 +1641,23 @@ public partial class MainWindow : Window
             int added = 0;
             foreach (var rule in picker.CreatedRules)
             {
-                bool exists = _configService.Config.WebRules.Any(r =>
+                var existing = _configService.Config.WebRules.FirstOrDefault(r =>
                     string.Equals(r.Pattern.Trim(), rule.Pattern.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (exists)
+                if (existing != null)
+                {
+                    if (picker.SourceTitlesByRuleId.TryGetValue(rule.Id, out string? existingTitle))
+                    {
+                        _webGuardService.PreLearnTabTitle(existing.Id, existingTitle);
+                    }
                     continue;
+                }
 
                 _configService.Config.WebRules.Add(rule);
                 _webRulesCollection.Add(rule);
+                if (picker.SourceTitlesByRuleId.TryGetValue(rule.Id, out string? tabTitle))
+                {
+                    _webGuardService.PreLearnTabTitle(rule.Id, tabTitle);
+                }
                 added++;
             }
 
