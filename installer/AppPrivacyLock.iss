@@ -2,7 +2,7 @@
 ; Build via: iscc /DAppVersion=1.1.1 /DSourceExe="..\publish-scd\AppPrivacyLock.exe" installer\AppPrivacyLock.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.2.5"
+  #define AppVersion "1.2.6"
 #endif
 
 #ifndef SourceExe

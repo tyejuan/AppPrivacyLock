@@ -12,7 +12,7 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyName>AppPrivacyLock</AssemblyName>
     <RootNamespace>AppPrivacyLock</RootNamespace>
-    <Version>1.2.5</Version>
+    <Version>1.2.6</Version>
     <Authors>AppPrivacyLock</Authors>
     <Description>Windows 应用界面隐私锁 - 后台照常运行，仅锁定运行界面，支持 Windows Hello 与独立密码</Description>
   </PropertyGroup>

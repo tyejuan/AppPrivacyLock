@@ -100,6 +100,7 @@ public class WebGuardService : IDisposable
     private long _lastBrowserHwndLong;
     private long _tabMaskFreezeUntilTicks;
     private volatile bool _promptInFlight;
+    private volatile bool _curtainTransitionInFlight;
     private string? _lastLoggedVisitKey;
     private long _lastLoggedVisitTicks;
     private string _lastHardBlockSignature = string.Empty;
@@ -513,9 +514,38 @@ public class WebGuardService : IDisposable
                 IntPtr prevBrowser = new IntPtr(Interlocked.Exchange(ref _lastBrowserHwndLong, fgHwnd.ToInt64()));
                 bool sameBrowserAsBefore = fgHwnd == prevBrowser;
 
+                if (_curtainTransitionInFlight)
+                {
+                    // Curtain is currently covering a cancel-close or redirect transition; never lift it prematurely!
+                    continue;
+                }
+
                 if (_redirectCooldownUntilTicks.TryGetValue(fgHwnd, out long cooldownUntil) && nowTicks < cooldownUntil)
                 {
                     continue;
+                }
+
+                // Fast-path (<0.1ms): check window title against keyword rules & exact learned titles BEFORE UIA call
+                // so switching from a normal tab to a previously-seen sensitive tab drops the dark curtain in <3ms
+                // without ever false-flashing on Google/Baidu search result pages!
+                string fastRawTitle = Win32.GetWindowTitle(fgHwnd);
+                string fastCleanTitle = CleanBrowserTitle(fastRawTitle);
+                if (!string.IsNullOrWhiteSpace(fastCleanTitle) && !IsNewTabTitle(fastCleanTitle))
+                {
+                    var fastHit = FindFastTitlePreDropRule(
+                        activeRules.Where(r => r.Mode != WebRuleMode.MonitorAlertOnly).ToList(),
+                        fastCleanTitle);
+                    if (fastHit != null && !IsRuleTemporarilyUnlocked(fastHit.Id, nowTicks))
+                    {
+                        _dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+                        {
+                            if (!_disposed && !_curtainTransitionInFlight)
+                            {
+                                HideAllTabMasksOnUi();
+                                ShowReusableWebOverlayOnUi(fgHwnd, fastHit, fastCleanTitle, keepCurtainTopMost: true);
+                            }
+                        });
+                    }
                 }
 
                 var (rawAddressUrl, addressBarHasFocus) = TryReadBrowserUrl(fgHwnd, browserName);
@@ -787,6 +817,34 @@ public class WebGuardService : IDisposable
         }
     }
 
+    private WebGuardRule? FindFastTitlePreDropRule(List<WebGuardRule> rules, string cleanTabTitle)
+    {
+        foreach (var rule in rules)
+        {
+            string rawPat = rule.Pattern.Trim();
+            if (string.IsNullOrWhiteSpace(rawPat))
+                continue;
+
+            if (!IsDomainOrPathPattern(rawPat))
+            {
+                if (cleanTabTitle.Contains(rawPat, StringComparison.OrdinalIgnoreCase))
+                    return rule;
+            }
+            else
+            {
+                lock (_learnedTabTitlesByRule)
+                {
+                    if (_learnedTabTitlesByRule.TryGetValue(rule.Id, out var learned) &&
+                        learned.Contains(cleanTabTitle))
+                    {
+                        return rule;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     private WebGuardRule? FindMatchingRuleForTabTitle(List<WebGuardRule> rules, string cleanTabTitle)
     {
         foreach (var rule in rules)
@@ -1050,16 +1108,14 @@ public class WebGuardService : IDisposable
         }
     }
 
-    private void HandleDirectInterceptOnUi(IntPtr browserHwnd, WebGuardRule rule, string browserName, string displayTarget)
+    private async void HandleDirectInterceptOnUi(IntPtr browserHwnd, WebGuardRule rule, string browserName, string displayTarget)
     {
-        if (_disposed || !Win32.IsWindow(browserHwnd))
+        if (_disposed || !Win32.IsWindow(browserHwnd) || _curtainTransitionInFlight)
             return;
 
         long nowTicks = Environment.TickCount64;
         if (_redirectCooldownUntilTicks.TryGetValue(browserHwnd, out long until) && nowTicks < until)
             return;
-
-        _redirectCooldownUntilTicks[browserHwnd] = nowTicks + 1400;
 
         if (rule.InterceptAction == WebInterceptAction.KeepOverlay)
         {
@@ -1069,13 +1125,13 @@ public class WebGuardService : IDisposable
             return;
         }
 
-        HideWebOverlayOnUi();
-        ExecuteInterceptAction(browserHwnd, rule, browserName, displayTarget);
+        // Cover browser with topmost privacy curtain while executing close/redirect so zero frames flash
+        await ExecuteZeroFlashInterceptBehindCurtainAsync(browserHwnd, rule, browserName, displayTarget);
     }
 
     private async void HandleMatchedWebPageOnUi(IntPtr browserHwnd, WebGuardRule rule, string browserName, string displayTarget)
     {
-        if (_disposed || !Win32.IsWindow(browserHwnd))
+        if (_disposed || !Win32.IsWindow(browserHwnd) || _curtainTransitionInFlight)
             return;
 
         ShowReusableWebOverlayOnUi(browserHwnd, rule, displayTarget);
@@ -1126,10 +1182,15 @@ public class WebGuardService : IDisposable
             {
                 if (rule.Mode == WebRuleMode.HardBlock)
                 {
-                    HideWebOverlayOnUi();
-                    _redirectCooldownUntilTicks[browserHwnd] = Environment.TickCount64 + 1200;
-                    Win32.SendCtrlWToWindow(browserHwnd);
-                    _auditLogService.Record(AuditLevel.Warn, "网页拦截", $"拒绝访问硬屏蔽网站「{rule.Name}」({browserName}: {Truncate(displayTarget, 80)})，已关闭标签页");
+                    var closeRule = new WebGuardRule
+                    {
+                        Id = rule.Id,
+                        Name = rule.Name,
+                        Pattern = rule.Pattern,
+                        Mode = rule.Mode,
+                        InterceptAction = WebInterceptAction.CloseTab
+                    };
+                    await ExecuteZeroFlashInterceptBehindCurtainAsync(browserHwnd, closeRule, browserName, displayTarget);
                 }
                 else if (rule.InterceptAction == WebInterceptAction.KeepOverlay)
                 {
@@ -1139,43 +1200,171 @@ public class WebGuardService : IDisposable
                 }
                 else
                 {
-                    HideWebOverlayOnUi();
-                    _redirectCooldownUntilTicks[browserHwnd] = Environment.TickCount64 + 1400;
-                    ExecuteInterceptAction(browserHwnd, rule, browserName, displayTarget);
+                    // Keep dark curtain solidly above browser during Ctrl+W / redirect AND while checking the next tab!
+                    await ExecuteZeroFlashInterceptBehindCurtainAsync(browserHwnd, rule, browserName, displayTarget);
                 }
             }
         }
         finally
         {
-            await Task.Delay(180);
             _promptInFlight = false;
             _wakeEvent.Set();
         }
     }
 
-    private void ExecuteInterceptAction(IntPtr browserHwnd, WebGuardRule rule, string browserName, string displayTarget)
+    /// <summary>
+    /// 零闪现取消/关闭/重定向幕布流程：
+    /// 1. 保持暗色隐私幕布以 HWND_TOPMOST + SWP_NOACTIVATE 盖在浏览器正前方（不抢焦点、零透光）；
+    /// 2. 在幕布背后恢复浏览器输入并发送 Ctrl+W 或无剪贴板重定向；
+    /// 3. 在幕布背后等待浏览器完成切标签/跳转（~200ms / ~380ms），并直接检测新露出的标签页是否同样受保护；
+    /// 4. 若下一个标签页也受保护：全程不撤幕布，直接无缝交由 MonitorLoop 弹出下一次解锁（0 帧暴露下一个敏感页）！
+    ///    若下一个标签页安全：此时才平滑撤下幕布。
+    /// </summary>
+    private async Task ExecuteZeroFlashInterceptBehindCurtainAsync(
+        IntPtr browserHwnd,
+        WebGuardRule rule,
+        string browserName,
+        string displayTarget)
     {
-        if (rule.InterceptAction == WebInterceptAction.RedirectToUrl)
+        _curtainTransitionInFlight = true;
+        try
         {
-            string safeTarget = DoesRedirectConflictWithPattern(rule.RedirectUrl, rule.Pattern)
-                ? "about:blank"
-                : Win32.NormalizeRedirectUrl(rule.RedirectUrl);
+            HideAllTabMasksOnUi();
 
-            Win32.NavigateBrowserToUrl(browserHwnd, safeTarget);
-            _auditLogService.Record(AuditLevel.Warn, "网页重定向",
-                $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并重定向至 {safeTarget}");
-            Log($"已将受限网页重定向至：{safeTarget}");
+            // Keep curtain locked solidly on top of browser while sending keyboard commands underneath
+            ShowReusableWebOverlayOnUi(browserHwnd, rule, displayTarget, keepCurtainTopMost: true);
+            _reusableWebOverlay?.SetCenterCardVisible(false);
+
+            // Re-enable browser input ONLY (do NOT hide the dark curtain!) so Ctrl+W / Ctrl+L reaches the browser
+            RestoreBrowserInput(browserHwnd);
+
+            bool isRedirect = rule.InterceptAction == WebInterceptAction.RedirectToUrl;
+            await Task.Run(() =>
+            {
+                if (isRedirect)
+                {
+                    string safeTarget = DoesRedirectConflictWithPattern(rule.RedirectUrl, rule.Pattern)
+                        ? "about:blank"
+                        : Win32.NormalizeRedirectUrl(rule.RedirectUrl);
+                    Win32.NavigateBrowserToUrl(browserHwnd, safeTarget);
+                    _auditLogService.Record(AuditLevel.Warn, "网页重定向",
+                        $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并重定向至 {safeTarget}");
+                    Log($"已将受限网页重定向至：{safeTarget}");
+                }
+                else
+                {
+                    Win32.SendCtrlWToWindow(browserHwnd);
+                    _auditLogService.Record(AuditLevel.Warn, "网页拦截",
+                        $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并关闭该标签页");
+                    Log($"已关闭受限标签页：{rule.Name}");
+                }
+            });
+
+            // Wait behind the dark curtain for browser to finish closing the tab or committing the redirect
+            await Task.Delay(isRedirect ? 380 : 210);
+
+            // Only apply a short redirect settle cooldown for RedirectToUrl; NEVER blind CloseTab!
+            if (isRedirect)
+            {
+                _redirectCooldownUntilTicks[browserHwnd] = Environment.TickCount64 + 350;
+                HideWebOverlayOnUi();
+                return;
+            }
+
+            // Inspect the newly exposed tab BEHIND the curtain before deciding whether to lift the curtain!
+            if (!Win32.IsWindow(browserHwnd) || !Win32.IsWindowVisible(browserHwnd) || Win32.IsIconic(browserHwnd))
+            {
+                HideWebOverlayOnUi();
+                return;
+            }
+
+            bool nextTabIsProtected = await CheckIfCurrentTabStillProtectedAsync(browserHwnd, browserName);
+            if (!nextTabIsProtected)
+            {
+                HideWebOverlayOnUi();
+            }
+            else
+            {
+                // Keep dark curtain solidly covering the next protected tab and re-disable input immediately!
+                if (_disabledBrowserWindows.Add(browserHwnd))
+                {
+                    Win32.EnableWindow(browserHwnd, false);
+                }
+            }
         }
-        else
+        finally
         {
-            Win32.SendCtrlWToWindow(browserHwnd);
-            _auditLogService.Record(AuditLevel.Warn, "网页拦截",
-                $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并关闭该标签页");
-            Log($"已关闭受限标签页：{rule.Name}");
+            _curtainTransitionInFlight = false;
+            _wakeEvent.Set();
         }
     }
 
-    private void ShowReusableWebOverlayOnUi(IntPtr browserHwnd, WebGuardRule rule, string displayTarget)
+    private Task<bool> CheckIfCurrentTabStillProtectedAsync(IntPtr browserHwnd, string browserName)
+    {
+        var tcs = new TaskCompletionSource<bool>();
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                long nowTicks = Environment.TickCount64;
+                var activeRules = GetActiveEvaluationRules(DateTime.Now)
+                    .Where(r => r.Mode != WebRuleMode.MonitorAlertOnly)
+                    .ToList();
+
+                if (activeRules.Count == 0)
+                {
+                    tcs.TrySetResult(false);
+                    return;
+                }
+
+                string rawTitle = Win32.GetWindowTitle(browserHwnd);
+                string cleanTitle = CleanBrowserTitle(rawTitle);
+
+                // Quick title / learned-title check
+                var titleHit = FindMatchingRuleForTabTitle(activeRules, cleanTitle);
+                if (titleHit != null && !IsRuleTemporarilyUnlocked(titleHit.Id, nowTicks))
+                {
+                    tcs.TrySetResult(true);
+                    return;
+                }
+
+                // Full UIA URL check on the newly active tab
+                string url = string.Empty;
+                try
+                {
+                    var root = AutomationElement.FromHandle(browserHwnd);
+                    var addr = root != null ? FindAddressBarElement(root, browserName) : null;
+                    if (addr != null &&
+                        addr.TryGetCurrentPattern(ValuePattern.Pattern, out object? vpObj) &&
+                        vpObj is ValuePattern vp)
+                    {
+                        url = vp.Current.Value ?? string.Empty;
+                    }
+                }
+                catch
+                {
+                    // Ignore transient UIA error
+                }
+
+                var hits = FindAllMatchingRules(activeRules, url, rawTitle);
+                bool stillLocked = hits.Any(r => !IsRuleTemporarilyUnlocked(r.Id, nowTicks));
+                tcs.TrySetResult(stillLocked);
+            }
+            catch
+            {
+                tcs.TrySetResult(false);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "AppPrivacyLock.CurtainCheckSTA"
+        };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return tcs.Task;
+    }
+
+    private void ShowReusableWebOverlayOnUi(IntPtr browserHwnd, WebGuardRule rule, string displayTarget, bool keepCurtainTopMost = false)
     {
         if (_reusableWebOverlay == null || !Win32.TryGetAccurateWindowRect(browserHwnd, out var rect))
             return;
@@ -1197,18 +1386,18 @@ public class WebGuardService : IDisposable
         };
 
         _reusableWebOverlay.UpdateTarget(browserHwnd, virtualItem);
-        _reusableWebOverlay.SetCenterCardVisible(!_promptInFlight);
+        _reusableWebOverlay.SetCenterCardVisible(!_promptInFlight && !_curtainTransitionInFlight);
         if (!_reusableWebOverlay.IsVisible)
         {
             _reusableWebOverlay.Show();
         }
 
-        if (_disabledBrowserWindows.Add(browserHwnd))
+        if (!_curtainTransitionInFlight && _disabledBrowserWindows.Add(browserHwnd))
         {
             Win32.EnableWindow(browserHwnd, false);
         }
 
-        _reusableWebOverlay.SyncPosition(rect, bringAboveTarget: true);
+        _reusableWebOverlay.SyncPosition(rect, bringAboveTarget: true, forceTopMost: keepCurtainTopMost);
     }
 
     private void HideWebOverlayOnUi()

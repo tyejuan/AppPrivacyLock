@@ -84,7 +84,7 @@ public partial class LockOverlayWindow : Window
         // Intentionally minimal: do not display target app/website name on privacy overlay
     }
 
-    internal void SyncPosition(Win32.RECT rect, bool bringAboveTarget)
+    internal void SyncPosition(Win32.RECT rect, bool bringAboveTarget, bool forceTopMost = false)
     {
         if (!IsLoaded)
             return;
@@ -99,14 +99,25 @@ public partial class LockOverlayWindow : Window
 
         bool targetIsTopMost = TargetHwnd != IntPtr.Zero &&
             (Win32.GetWindowLong(TargetHwnd, Win32.GWL_EXSTYLE) & 0x00000008) != 0;
-        IntPtr insertAfter = targetIsTopMost ? Win32.HWND_TOPMOST : Win32.HWND_TOP;
+        IntPtr insertAfter = (forceTopMost || targetIsTopMost) ? Win32.HWND_TOPMOST : Win32.HWND_TOP;
 
-        if (!bringAboveTarget && TargetHwnd != IntPtr.Zero)
+        if (!forceTopMost && !bringAboveTarget && TargetHwnd != IntPtr.Zero)
         {
             IntPtr prev = Win32.GetWindow(TargetHwnd, Win32.GW_HWNDPREV);
             if (prev != IntPtr.Zero && prev != _selfHwnd)
             {
                 insertAfter = prev;
+            }
+        }
+
+        if (!forceTopMost && !targetIsTopMost)
+        {
+            // Ensure temporary curtain topmost flag is cleared when returning to normal overlay state
+            int ex = Win32.GetWindowLong(_selfHwnd, Win32.GWL_EXSTYLE);
+            if ((ex & 0x00000008) != 0)
+            {
+                Win32.SetWindowPos(_selfHwnd, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
             }
         }
 
