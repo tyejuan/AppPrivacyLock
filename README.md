@@ -42,14 +42,21 @@
 
 ## 下载与使用
 
-### 方式一：直接下载 Release（推荐）
-前往本仓库 **Releases** 页面下载：
-- `AppPrivacyLock-win-x64.exe`：轻量单文件版（需已安装 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)）
+### 方式一：图形化安装向导（最推荐，小白一键安装）
+前往本仓库 **Releases** 页面下载 **`AppPrivacyLock-Setup-win-x64.exe`**，双击按向导安装即可：
+- 内置独立运行库，**无需预先安装 .NET 8**；
+- 自动安装到受系统保护的 `C:\Program Files\AppPrivacyLock\`；
+- 可直接勾选安装 **SYSTEM 后台守护服务** 与桌面快捷方式；
+- 支持在 Windows「设置 → 应用 → 已安装的应用」中一键正规卸载（自动停止服务并清理开机自启）。
+
+### 方式二：绿色免安装单文件版
+同样可在 **Releases** 页面下载：
 - `AppPrivacyLock-win-x64-portable.exe`：全独立便携版（免安装任何运行库，双击即用）
+- `AppPrivacyLock-win-x64.exe`：轻量单文件版（需已安装 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)）
 - `SHA256SUMS.txt`：由 GitHub Actions 云端自动构建生成的校验和
 
-### 方式二：安装到 `C:\Program Files\AppPrivacyLock`（防普通权限删除）
-在项目目录右键使用 PowerShell 运行：
+### 方式三：极客 PowerShell 脚本部署
+在源码/发布目录右键使用 PowerShell 运行：
 ```powershell
 .\Install-To-ProgramFiles.ps1
 ```

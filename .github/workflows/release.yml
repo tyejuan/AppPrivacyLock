@@ -30,11 +30,13 @@ jobs:
       - name: Build Release (CI check)
         run: dotnet build AppPrivacyLock.csproj -c Release
 
-      - name: Publish Single-File Executables
+      - name: Publish Executables & Build Inno Setup Installer
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path release-assets -Force | Out-Null
+
+          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $Matches[1] } else { '1.1.1' }
 
           # 1. Lightweight single-file EXE (requires .NET 8 Desktop Runtime)
           dotnet publish AppPrivacyLock.csproj `
@@ -60,7 +62,28 @@ jobs:
             -o publish-scd
           Copy-Item "publish-scd\AppPrivacyLock.exe" "release-assets\AppPrivacyLock-win-x64-portable.exe"
 
-          # 3. Generate SHA256 checksums for transparency & integrity verification
+          # 3. Build graphical Setup wizard (Inno Setup 6) bundling the zero-dependency portable EXE
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $iscc) {
+              $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+              if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+              throw "Inno Setup compiler (ISCC.exe) not found."
+          }
+
+          $portableAbs = (Resolve-Path "publish-scd\AppPrivacyLock.exe").Path
+          $outAbs = (Resolve-Path "release-assets").Path
+          & $iscc "/DAppVersion=$version" "/DSourceExe=$portableAbs" "/DOutputDir=$outAbs" "installer\AppPrivacyLock.iss"
+          if ($LASTEXITCODE -ne 0) {
+              throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+
+          # 4. Generate SHA256 checksums for all release artifacts
           $files = Get-ChildItem "release-assets\*.exe" | Sort-Object Name
           $lines = foreach ($f in $files) {
               $h = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLowerInvariant()
@@ -77,8 +100,9 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           gh release create $tag `
-            "release-assets/AppPrivacyLock-win-x64.exe" `
+            "release-assets/AppPrivacyLock-Setup-win-x64.exe" `
             "release-assets/AppPrivacyLock-win-x64-portable.exe" `
+            "release-assets/AppPrivacyLock-win-x64.exe" `
             "release-assets/SHA256SUMS.txt" `
             --title "AppPrivacyLock $tag" `
             --generate-notes
