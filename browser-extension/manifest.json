@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "AppPrivacyLock Tab Shield (后台标签隐私伪装)",
+  "version": "1.2.2",
+  "description": "配套 AppPrivacyLock：切走敏感标签页时自动将网页标题与网站 Favicon 图标伪装为通用安全标题，防旁窥、防 SPA 未读数暴露。",
+  "permissions": ["storage", "tabs"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AppPrivacyLock 后台标签伪装"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

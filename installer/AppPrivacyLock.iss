@@ -2,7 +2,7 @@
 ; Build via: iscc /DAppVersion=1.1.1 /DSourceExe="..\publish-scd\AppPrivacyLock.exe" installer\AppPrivacyLock.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.2.2"
 #endif
 
 #ifndef SourceExe
@@ -50,6 +50,7 @@ Name: "installservice"; Description: "安装并启动 SYSTEM 后台守护服务 
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "AppPrivacyLock.exe"; Flags: ignoreversion
+Source: "..\browser-extension\*"; DestDir: "{app}\browser-extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\应用界面隐私锁 (AppPrivacyLock)"; Filename: "{app}\AppPrivacyLock.exe"

@@ -495,12 +495,28 @@
                         </StackPanel>
                         <TextBlock Text="双引擎管控：免插件网页隐私锁（支持无痕）+ Chrome/Edge/Firefox 官方底层强力屏蔽" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0"/>
                     </StackPanel>
-                    <Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Click="AddWebRuleButton_Click" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconPlus}" Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,7,0"/>
-                            <TextBlock Text="添加网站规则" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Style="{StaticResource PrimaryButton}" Click="AddOpenWebTabButton_Click" Margin="0,0,8,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="{StaticResource IconGlobe}" Stroke="White" StrokeThickness="1.8" Width="13" Height="13" Stretch="Uniform" Margin="0,0,7,0"/>
+                                <TextBlock Text="添加已打开网页" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource SecondaryButton}" Click="AddWebRuleButton_Click" Margin="0,0,8,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="{StaticResource IconPlus}" Stroke="{StaticResource TextPrimary}" StrokeThickness="2" StrokeStartLineCap="Round" Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0"/>
+                                <TextBlock Text="手动添加规则" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Style="{StaticResource GhostButton}"
+                                Click="OpenExtensionFolderButton_Click"
+                                ToolTip="打开配套 Chrome / Edge 扩展目录（原生隐藏后台标签标题与网站图标）">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="{StaticResource IconFolder}" Stroke="#60A5FA" StrokeThickness="1.6" Width="13" Height="13" Stretch="Uniform" Margin="0,0,5,0"/>
+                                <TextBlock Text="配套扩展" FontSize="12" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </Grid>
 
                 <!-- Web Guard Controls Card -->
@@ -518,6 +534,18 @@
                                 </Border>
                             </StackPanel>
                             <CheckBox x:Name="WebGuardEnabledCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="免插件隐藏后台敏感标签页标题（方案 1 · 鼠标穿透遮罩条）" FontSize="12.5" Foreground="{StaticResource TextPrimary}"/>
+                                <TextBlock Text="切走敏感标签页后自动遮盖其标签栏标题文字，不影响点击切回（如需连网站图标一并伪装可加载右上角「配套扩展」）" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <CheckBox x:Name="HideSensitiveTabTitlesCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
                         </Grid>
 
                         <Grid>
@@ -545,12 +573,20 @@
                         <TextBlock Text="暂无网页隐私锁或屏蔽规则" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" HorizontalAlignment="Center"/>
                         <TextBlock Text="添加邮箱、网盘、财务后台等敏感域名启用「网页隐私锁」（访问时弹密码/Hello）；或添加娱乐/危险网站启用「强力屏蔽」（官方底层零闪屏阻断）。"
                                    FontSize="12" Foreground="{StaticResource TextSecondary}" TextAlignment="Center" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,18"/>
-                        <Button Style="{StaticResource PrimaryButton}" Click="AddWebRuleButton_Click" HorizontalAlignment="Center" Padding="16,9">
-                            <StackPanel Orientation="Horizontal">
-                                <Path Data="{StaticResource IconPlus}" Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" Width="13" Height="13" Stretch="Uniform" Margin="0,0,7,0"/>
-                                <TextBlock Text="添加第一条网站规则"/>
-                            </StackPanel>
-                        </Button>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Button Style="{StaticResource PrimaryButton}" Click="AddOpenWebTabButton_Click" Padding="15,9" Margin="0,0,10,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="{StaticResource IconGlobe}" Stroke="White" StrokeThickness="1.8" Width="13" Height="13" Stretch="Uniform" Margin="0,0,7,0"/>
+                                    <TextBlock Text="添加当前已打开的网页"/>
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource SecondaryButton}" Click="AddWebRuleButton_Click" Padding="15,9">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="{StaticResource IconPlus}" Stroke="{StaticResource TextPrimary}" StrokeThickness="2" StrokeStartLineCap="Round" Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0"/>
+                                    <TextBlock Text="手动输入规则"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 
@@ -1326,7 +1362,7 @@
                                Foreground="{StaticResource TextSecondary}"
                                TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Column="1"
-                               Text="AppPrivacyLock v1.2.1"
+                               Text="AppPrivacyLock v1.2.2"
                                FontSize="11"
                                Foreground="{StaticResource TextMuted}"
                                Margin="12,0,0,0"/>

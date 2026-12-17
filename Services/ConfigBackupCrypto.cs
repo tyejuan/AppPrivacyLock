@@ -40,6 +40,7 @@ public static class ConfigBackupCrypto
         public bool WebGuardEnabled { get; set; } = true;
         public bool EnableWebVisitAuditLog { get; set; } = false;
         public bool UseHostsFallbackForHardBlock { get; set; } = false;
+        public bool HideSensitiveTabTitles { get; set; } = true;
         public ScheduleConfig GlobalSchedule { get; set; } = new();
         public List<ProtectedAppItem> ProtectedApps { get; set; } = new();
         public List<WebGuardRule> WebRules { get; set; } = new();
@@ -63,6 +64,7 @@ public static class ConfigBackupCrypto
             WebGuardEnabled = config.WebGuardEnabled,
             EnableWebVisitAuditLog = config.EnableWebVisitAuditLog,
             UseHostsFallbackForHardBlock = config.UseHostsFallbackForHardBlock,
+            HideSensitiveTabTitles = config.HideSensitiveTabTitles,
             GlobalSchedule = config.GlobalSchedule ?? new ScheduleConfig(),
             ProtectedApps = config.ProtectedApps ?? new List<ProtectedAppItem>(),
             WebRules = config.WebRules ?? new List<WebGuardRule>(),

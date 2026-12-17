@@ -128,6 +128,11 @@ public class AppConfig
     public bool UseHostsFallbackForHardBlock { get; set; } = false;
 
     /// <summary>
+    /// 免插件隐藏后台敏感标签页标题（方案 1：用鼠标穿透小遮罩条精准覆盖浏览器标签栏中的敏感标签文字）
+    /// </summary>
+    public bool HideSensitiveTabTitles { get; set; } = true;
+
+    /// <summary>
     /// 全局定时守护日程（默认关闭 = 7x24 全天候守护）
     /// </summary>
     public ScheduleConfig GlobalSchedule { get; set; } = new();

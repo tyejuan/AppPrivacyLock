@@ -468,6 +468,7 @@ public partial class MainWindow : Window
         UpdateSelfProtectSubControls();
 
         WebGuardEnabledCheckBox.IsChecked = cfg.WebGuardEnabled;
+        HideSensitiveTabTitlesCheckBox.IsChecked = cfg.HideSensitiveTabTitles;
         EnableWebAuditCheckBox.IsChecked = cfg.EnableWebVisitAuditLog;
         UseHostsFallbackCheckBox.IsChecked = cfg.UseHostsFallbackForHardBlock;
         LoadScheduleToUI();
@@ -1621,6 +1622,7 @@ public partial class MainWindow : Window
         }
 
         _configService.Config.WebGuardEnabled = WebGuardEnabledCheckBox.IsChecked == true;
+        _configService.Config.HideSensitiveTabTitles = HideSensitiveTabTitlesCheckBox.IsChecked == true;
         _configService.Config.EnableWebVisitAuditLog = EnableWebAuditCheckBox.IsChecked == true;
         _configService.Config.UseHostsFallbackForHardBlock = UseHostsFallbackCheckBox.IsChecked == true;
         _configService.Save();
@@ -1628,7 +1630,85 @@ public partial class MainWindow : Window
         RefreshWebAndScheduleUI();
 
         _auditLogService.Record(AuditLevel.Info, "网页守卫",
-            $"已更新网页守卫配置：总开关={(_configService.Config.WebGuardEnabled ? "开" : "关")}，访问日志={(_configService.Config.EnableWebVisitAuditLog ? "开" : "关")}，hosts兜底={(_configService.Config.UseHostsFallbackForHardBlock ? "开" : "关")}");
+            $"已更新网页守卫配置：总开关={(_configService.Config.WebGuardEnabled ? "开" : "关")}，隐藏后台标签={(_configService.Config.HideSensitiveTabTitles ? "开" : "关")}，访问日志={(_configService.Config.EnableWebVisitAuditLog ? "开" : "关")}，hosts兜底={(_configService.Config.UseHostsFallbackForHardBlock ? "开" : "关")}");
+    }
+
+    private void AddOpenWebTabButton_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenTabPickerWindow { Owner = this };
+        if (picker.ShowDialog() == true && picker.CreatedRules.Count > 0)
+        {
+            int added = 0;
+            foreach (var rule in picker.CreatedRules)
+            {
+                bool exists = _configService.Config.WebRules.Any(r =>
+                    string.Equals(r.Pattern.Trim(), rule.Pattern.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (exists)
+                    continue;
+
+                _configService.Config.WebRules.Add(rule);
+                _webRulesCollection.Add(rule);
+                added++;
+            }
+
+            if (added > 0)
+            {
+                _configService.Save();
+                _webGuardService.SyncHardBlockPoliciesAsync();
+                RefreshWebAndScheduleUI();
+                _auditLogService.Record(AuditLevel.Info, "网页守卫", $"已从当前已打开浏览器网页批量加入 {added} 条规则");
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已将 {added} 个已打开网页加入网页守卫";
+            }
+            else
+            {
+                LogStatusText.Text = "所选网页规则已存在于网页守卫列表中";
+            }
+        }
+    }
+
+    private void OpenExtensionFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        string? candidate = FindExtensionDirectory();
+        if (!string.IsNullOrWhiteSpace(candidate) && Directory.Exists(candidate))
+        {
+            Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"\"{candidate}\"", UseShellExecute = true });
+            System.Windows.MessageBox.Show(
+                this,
+                "已打开配套扩展文件夹（browser-extension）。\n\n安装方法（约 10 秒）：\n1. 在 Chrome 打开 chrome://extensions/（Edge 打开 edge://extensions/）；\n2. 开启「开发者模式」；\n3. 点击「加载已解压的扩展程序」，选择刚打开的 browser-extension 文件夹；\n4. 建议在扩展详情中勾选「在无痕模式下启用」。",
+                "配套浏览器扩展（方案 2）",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        var ans = System.Windows.MessageBox.Show(
+            this,
+            "当前为单文件便携运行模式，本地同目录未包含 browser-extension 扩展文件夹。\n\n是否前往 GitHub 仓库查看并下载配套 Chrome / Edge 扩展？",
+            "配套浏览器扩展",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Information);
+        if (ans == MessageBoxResult.Yes)
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "https://github.com/tyejuan/AppPrivacyLock/tree/main/browser-extension",
+                UseShellExecute = true
+            });
+        }
+    }
+
+    private static string? FindExtensionDirectory()
+    {
+        string? exeDir = Path.GetDirectoryName(Environment.ProcessPath);
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(exeDir))
+        {
+            candidates.Add(Path.Combine(exeDir, "browser-extension"));
+            candidates.Add(Path.GetFullPath(Path.Combine(exeDir, "..", "..", "browser-extension")));
+            candidates.Add(Path.GetFullPath(Path.Combine(exeDir, "..", "..", "..", "browser-extension")));
+        }
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, "browser-extension"));
+        return candidates.FirstOrDefault(Directory.Exists);
     }
 
     private void AddWebRuleButton_Click(object sender, RoutedEventArgs e)
@@ -2011,6 +2091,7 @@ public partial class MainWindow : Window
             cfg.BossKeyMinimizeOtherWindows = payload.BossKeyMinimizeOtherWindows;
             cfg.BossKeyMuteAudio = payload.BossKeyMuteAudio;
             cfg.WebGuardEnabled = payload.WebGuardEnabled;
+            cfg.HideSensitiveTabTitles = payload.HideSensitiveTabTitles;
             cfg.EnableWebVisitAuditLog = payload.EnableWebVisitAuditLog;
             cfg.UseHostsFallbackForHardBlock = payload.UseHostsFallbackForHardBlock;
             cfg.GlobalSchedule = payload.GlobalSchedule ?? new ScheduleConfig();

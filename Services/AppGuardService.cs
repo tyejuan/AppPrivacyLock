@@ -59,6 +59,7 @@ public class AppGuardService : IDisposable
     public event Action<string>? StatusLogged;
     public event Action? LockStatesChanged;
     public event Action? SessionLocked;
+    public event Action<IntPtr, uint>? WindowActivityObserved;
 
     public AppGuardService(
         ConfigService configService,
@@ -331,6 +332,14 @@ public class AppGuardService : IDisposable
     {
         if (_isDisposed || hwnd == IntPtr.Zero || idObject != Win32.OBJID_WINDOW)
             return;
+
+        if (eventType is Win32.EVENT_SYSTEM_FOREGROUND
+            or Win32.EVENT_OBJECT_NAMECHANGE
+            or Win32.EVENT_OBJECT_LOCATIONCHANGE
+            or Win32.EVENT_SYSTEM_MINIMIZESTART)
+        {
+            WindowActivityObserved?.Invoke(hwnd, eventType);
+        }
 
         if (eventType == Win32.EVENT_OBJECT_DESTROY || eventType == Win32.EVENT_OBJECT_HIDE)
         {
