@@ -397,8 +397,7 @@ public partial class MainWindow : Window
     {
         if (msg == Win32.WM_HOTKEY && wParam.ToInt32() == HOTKEY_LOCK_ALL_ID)
         {
-            _guardService.LockAllApps($"快捷键 {_configService.Config.LockHotkeyDisplay} 触发：已锁定全部受保护应用");
-            _webGuardService.LockAllWebRules();
+            ExecuteBossKeyLock($"快捷键 {_configService.Config.LockHotkeyDisplay} 触发：已锁定全部受保护应用");
             AutoHideMainWindowIfProtected();
             handled = true;
         }
@@ -451,6 +450,8 @@ public partial class MainWindow : Window
         RelockMinimizeCheckBox.IsChecked = cfg.RelockOnMinimize;
         RelockSessionCheckBox.IsChecked = cfg.RelockOnSessionLock;
         MinimizeToTrayCheckBox.IsChecked = cfg.MinimizeToTrayOnClose;
+        BossKeyMinimizeCheckBox.IsChecked = cfg.BossKeyMinimizeOtherWindows;
+        BossKeyMuteCheckBox.IsChecked = cfg.BossKeyMuteAudio;
 
         StartWithWindowsCheckBox.IsChecked = cfg.StartWithWindows;
 
@@ -581,7 +582,7 @@ public partial class MainWindow : Window
             ? "Ctrl + Alt + L"
             : _configService.Config.LockHotkeyDisplay;
         _trayLockAllItem = new Forms.ToolStripMenuItem($"一键全部锁定  ({hkDisplay})", null, (_, _) =>
-            Dispatcher.BeginInvoke(() => _guardService.LockAllApps("托盘菜单触发：已锁定全部应用")));
+            Dispatcher.BeginInvoke(() => ExecuteBossKeyLock("托盘菜单触发：已锁定全部应用")));
         menu.Items.Add(_trayLockAllItem);
 
         _trayToggleItem = new Forms.ToolStripMenuItem(enabled ? "暂停保护" : "恢复保护", null, (_, _) =>
@@ -877,8 +878,24 @@ public partial class MainWindow : Window
 
     private void LockAllButton_Click(object sender, RoutedEventArgs e)
     {
-        _guardService.LockAllApps("手动触发：已锁定全部受保护应用");
+        ExecuteBossKeyLock("手动触发：已锁定全部受保护应用");
+    }
+
+    private void ExecuteBossKeyLock(string reason)
+    {
+        _guardService.LockAllApps(reason);
         _webGuardService.LockAllWebRules();
+
+        if (_configService.Config.BossKeyMinimizeOtherWindows)
+        {
+            IntPtr selfHwnd = new WindowInteropHelper(this).Handle;
+            Win32.MinimizeAllOtherTopLevelWindows(selfHwnd);
+        }
+
+        if (_configService.Config.BossKeyMuteAudio)
+        {
+            AudioMuteService.TryMuteDefaultPlaybackDevice();
+        }
     }
 
     private async void ToggleProtectionButton_Click(object sender, RoutedEventArgs e)
@@ -939,6 +956,7 @@ public partial class MainWindow : Window
             app.CustomLockMode = dialog.SelectedLockMode;
             app.CustomAutoRelockSeconds = dialog.SelectedAutoRelockSeconds;
             app.CustomRelockOnMinimize = dialog.SelectedRelockOnMinimize;
+            app.CustomSchedule = dialog.SelectedCustomSchedule;
             app.NotifyPolicyChanged();
 
             _configService.Save();
@@ -1044,6 +1062,8 @@ public partial class MainWindow : Window
         _configService.Config.RelockOnMinimize = RelockMinimizeCheckBox.IsChecked == true;
         _configService.Config.RelockOnSessionLock = RelockSessionCheckBox.IsChecked == true;
         _configService.Config.MinimizeToTrayOnClose = MinimizeToTrayCheckBox.IsChecked == true;
+        _configService.Config.BossKeyMinimizeOtherWindows = BossKeyMinimizeCheckBox.IsChecked == true;
+        _configService.Config.BossKeyMuteAudio = BossKeyMuteCheckBox.IsChecked == true;
         _configService.Save();
     }
 
@@ -1554,10 +1574,11 @@ public partial class MainWindow : Window
 
         WebEmptyStatePanel.Visibility = _webRulesCollection.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         int privacyCount = _webRulesCollection.Count(r => r.IsEnabled && r.Mode == WebRuleMode.PrivacyLock);
-        int hardCount = _webRulesCollection.Count(r => r.IsEnabled && r.Mode == WebRuleMode.HardBlock);
+        int blockCount = _webRulesCollection.Count(r => r.IsEnabled && (r.Mode == WebRuleMode.HardBlock || r.Mode == WebRuleMode.DirectIntercept));
+        int alertCount = _webRulesCollection.Count(r => r.IsEnabled && r.Mode == WebRuleMode.MonitorAlertOnly);
         WebSummaryBadgeText.Text = _webRulesCollection.Count == 0
             ? "共 0 条规则"
-            : $"共 {_webRulesCollection.Count} 条 · 隐私锁 {privacyCount} · 硬屏蔽 {hardCount}";
+            : $"共 {_webRulesCollection.Count} 条 · 隐私锁 {privacyCount} · 屏蔽/重定向 {blockCount}" + (alertCount > 0 ? $" · 监控 {alertCount}" : string.Empty);
 
         foreach (var r in _webRulesCollection)
         {
@@ -1641,9 +1662,19 @@ public partial class MainWindow : Window
             rule.Name = updated.Name;
             rule.Pattern = updated.Pattern;
             rule.Mode = updated.Mode;
-            rule.AutoCloseTabOnCancel = updated.AutoCloseTabOnCancel;
+            rule.InterceptAction = updated.InterceptAction;
+            rule.RedirectUrl = updated.RedirectUrl;
             rule.UnlockDurationSeconds = updated.UnlockDurationSeconds;
+            rule.RelockOnTabLeave = updated.RelockOnTabLeave;
+            rule.CustomSchedule = updated.CustomSchedule;
             rule.NotifyStatusChanged();
+
+            int idx = _webRulesCollection.IndexOf(rule);
+            if (idx >= 0)
+            {
+                _webRulesCollection.RemoveAt(idx);
+                _webRulesCollection.Insert(idx, rule);
+            }
 
             _configService.Save();
             _webGuardService.SyncHardBlockPoliciesAsync();
@@ -1977,6 +2008,8 @@ public partial class MainWindow : Window
             cfg.RelockOnMinimize = payload.RelockOnMinimize;
             cfg.RelockOnSessionLock = payload.RelockOnSessionLock;
             cfg.MinimizeToTrayOnClose = payload.MinimizeToTrayOnClose;
+            cfg.BossKeyMinimizeOtherWindows = payload.BossKeyMinimizeOtherWindows;
+            cfg.BossKeyMuteAudio = payload.BossKeyMuteAudio;
             cfg.WebGuardEnabled = payload.WebGuardEnabled;
             cfg.EnableWebVisitAuditLog = payload.EnableWebVisitAuditLog;
             cfg.UseHostsFallbackForHardBlock = payload.UseHostsFallbackForHardBlock;

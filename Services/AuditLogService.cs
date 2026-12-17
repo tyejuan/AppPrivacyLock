@@ -36,6 +36,8 @@ public class AuditLogService : IDisposable
     private const int MaxEntries = 500;
     private readonly object _lock = new();
     private readonly string _logPath;
+    private readonly string _pendingQueuePath;
+    private readonly bool _externalAppendOnly;
     private FileStream? _lockedStream;
     private List<AuditLogEntry> _entries = new();
     private bool _disposed;
@@ -43,11 +45,18 @@ public class AuditLogService : IDisposable
     public event Action<AuditLogEntry>? EntryAdded;
     public event Action? EntriesReset;
 
-    public AuditLogService(string configDirectory)
+    public AuditLogService(string configDirectory, bool externalAppendOnly = false)
     {
         Directory.CreateDirectory(configDirectory);
+        _externalAppendOnly = externalAppendOnly;
         _logPath = Path.Combine(configDirectory, "audit.dat");
-        LoadAndLock();
+        _pendingQueuePath = Path.Combine(configDirectory, "audit_pending.dat");
+
+        if (!_externalAppendOnly)
+        {
+            LoadAndLock();
+            IngestPendingExternalEntries();
+        }
     }
 
     private void LoadAndLock()
@@ -89,19 +98,25 @@ public class AuditLogService : IDisposable
 
     public void Record(AuditLevel level, string category, string message)
     {
-        AuditLogEntry entry;
+        var entry = new AuditLogEntry
+        {
+            Timestamp = DateTime.Now,
+            Level = level,
+            Category = category,
+            Message = message
+        };
+
+        if (_externalAppendOnly)
+        {
+            AppendToPendingQueue(entry);
+            return;
+        }
+
         lock (_lock)
         {
             if (_disposed)
                 return;
 
-            entry = new AuditLogEntry
-            {
-                Timestamp = DateTime.Now,
-                Level = level,
-                Category = category,
-                Message = message
-            };
             _entries.Add(entry);
 
             if (_entries.Count > MaxEntries)
@@ -115,8 +130,98 @@ public class AuditLogService : IDisposable
         EntryAdded?.Invoke(entry);
     }
 
+    /// <summary>
+    /// 将卸载/升级验证子进程写入 audit_pending.dat 的加密安全记录合并到主日志 audit.dat。
+    /// </summary>
+    public bool IngestPendingExternalEntries()
+    {
+        if (_externalAppendOnly || !File.Exists(_pendingQueuePath))
+            return false;
+
+        List<AuditLogEntry>? imported = null;
+        try
+        {
+            using var fs = new FileStream(_pendingQueuePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            if (fs.Length > 0)
+            {
+                byte[] enc = new byte[fs.Length];
+                _ = fs.Read(enc, 0, enc.Length);
+                byte[] plain = DpapiCrypto.Unprotect(enc);
+                string json = Encoding.UTF8.GetString(plain);
+                imported = JsonSerializer.Deserialize<List<AuditLogEntry>>(json);
+            }
+            fs.SetLength(0);
+            fs.Flush(true);
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (imported == null || imported.Count == 0)
+            return false;
+
+        lock (_lock)
+        {
+            if (_disposed)
+                return false;
+
+            _entries.AddRange(imported);
+            _entries = _entries.OrderBy(e => e.Timestamp).ToList();
+            if (_entries.Count > MaxEntries)
+            {
+                _entries.RemoveRange(0, _entries.Count - MaxEntries);
+            }
+            PersistLocked();
+        }
+
+        EntriesReset?.Invoke();
+        return true;
+    }
+
+    private void AppendToPendingQueue(AuditLogEntry entry)
+    {
+        try
+        {
+            using var fs = new FileStream(_pendingQueuePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+            List<AuditLogEntry> queue = new();
+            if (fs.Length > 0)
+            {
+                try
+                {
+                    byte[] enc = new byte[fs.Length];
+                    _ = fs.Read(enc, 0, enc.Length);
+                    byte[] plain = DpapiCrypto.Unprotect(enc);
+                    var loaded = JsonSerializer.Deserialize<List<AuditLogEntry>>(Encoding.UTF8.GetString(plain));
+                    if (loaded != null) queue = loaded;
+                }
+                catch
+                {
+                    queue = new List<AuditLogEntry>();
+                }
+            }
+
+            queue.Add(entry);
+            if (queue.Count > 100)
+            {
+                queue.RemoveRange(0, queue.Count - 100);
+            }
+
+            byte[] outEnc = DpapiCrypto.Protect(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(queue)));
+            fs.Position = 0;
+            fs.Write(outEnc, 0, outEnc.Length);
+            fs.SetLength(outEnc.Length);
+            fs.Flush(true);
+        }
+        catch
+        {
+            // Keep maintenance dialog resilient
+        }
+    }
+
     public List<AuditLogEntry> GetEntriesNewestFirst(bool alertsAndWarningsOnly = false)
     {
+        IngestPendingExternalEntries();
         lock (_lock)
         {
             IEnumerable<AuditLogEntry> query = _entries;

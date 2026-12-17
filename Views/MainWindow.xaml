@@ -580,8 +580,14 @@
                                                         <Style TargetType="Border">
                                                             <Setter Property="Background" Value="#172554"/>
                                                             <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsHardBlock}" Value="True">
+                                                                <DataTrigger Binding="{Binding Mode}" Value="HardBlock">
                                                                     <Setter Property="Background" Value="{StaticResource DangerBg}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Mode}" Value="DirectIntercept">
+                                                                    <Setter Property="Background" Value="{StaticResource WarnBg}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Mode}" Value="MonitorAlertOnly">
+                                                                    <Setter Property="Background" Value="{StaticResource SuccessBg}"/>
                                                                 </DataTrigger>
                                                             </Style.Triggers>
                                                         </Style>
@@ -591,8 +597,14 @@
                                                             <Style TargetType="TextBlock">
                                                                 <Setter Property="Foreground" Value="#93C5FD"/>
                                                                 <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding IsHardBlock}" Value="True">
+                                                                    <DataTrigger Binding="{Binding Mode}" Value="HardBlock">
                                                                         <Setter Property="Foreground" Value="{StaticResource DangerFg}"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding Mode}" Value="DirectIntercept">
+                                                                        <Setter Property="Foreground" Value="{StaticResource WarnFg}"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding Mode}" Value="MonitorAlertOnly">
+                                                                        <Setter Property="Foreground" Value="{StaticResource SuccessFg}"/>
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>
@@ -864,6 +876,30 @@
                                             Margin="6,0,0,0"
                                             ToolTip="恢复默认快捷键 Ctrl + Alt + L"/>
                                 </StackPanel>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="老板键增强：一键锁屏时同步最小化桌面其他窗口" FontSize="13" Foreground="{StaticResource TextPrimary}"/>
+                                    <TextBlock Text="瞬间清屏，除锁住受保护应用外同时最小化其他打开的窗口" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="BossKeyMinimizeCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="SettingCheckBox_Changed"/>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="老板键增强：一键锁屏时同步将系统音量静音" FontSize="13" Foreground="{StaticResource TextPrimary}"/>
+                                    <TextBlock Text="调用系统底层音频接口幂等静音（若已静音则保持静音，不会误开声音）" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="BossKeyMuteCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="SettingCheckBox_Changed"/>
                             </Grid>
 
                             <Grid>
@@ -1290,7 +1326,7 @@
                                Foreground="{StaticResource TextSecondary}"
                                TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Column="1"
-                               Text="AppPrivacyLock v1.2.0"
+                               Text="AppPrivacyLock v1.2.1"
                                FontSize="11"
                                Foreground="{StaticResource TextMuted}"
                                Margin="12,0,0,0"/>

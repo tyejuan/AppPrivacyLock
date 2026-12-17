@@ -29,7 +29,7 @@ public class AppGuardService : IDisposable
     private readonly HashSet<IntPtr> _disabledWindows = new();
     private readonly Dictionary<IntPtr, SavedLayerState> _cloakedWindows = new();
     private readonly Dictionary<string, ProtectedAppItem> _titleRuleVirtualItems = new(StringComparer.OrdinalIgnoreCase);
-    private bool _lastScheduleActive = true;
+    private string _lastEffectiveScheduleSignature = string.Empty;
 
     private readonly DispatcherTimer _maintenanceTimer;
     private readonly DispatcherTimer _overlaySyncTimer;
@@ -124,8 +124,42 @@ public class AppGuardService : IDisposable
         if (!_configService.Config.ProtectionEnabled)
             return false;
 
+        DateTime now = DateTime.Now;
         var sched = _configService.Config.GlobalSchedule;
-        return sched == null || sched.IsActiveAt(DateTime.Now);
+        if (sched == null || sched.IsActiveAt(now))
+            return true;
+
+        // Even if GlobalSchedule is sleeping, any app with an active CustomSchedule keeps guard active
+        return _configService.Config.ProtectedApps.Any(a =>
+            a.IsEnabled && a.CustomSchedule is { Enabled: true } && a.CustomSchedule.IsActiveAt(now));
+    }
+
+    public bool IsAppEffectivelyActiveNow(ProtectedAppItem app, DateTime? localNow = null)
+    {
+        if (!_configService.Config.ProtectionEnabled || !app.IsEnabled)
+            return false;
+
+        DateTime now = localNow ?? DateTime.Now;
+        if (app.CustomSchedule is { Enabled: true })
+            return app.CustomSchedule.IsActiveAt(now);
+
+        var global = _configService.Config.GlobalSchedule;
+        return global == null || global.IsActiveAt(now);
+    }
+
+    private string ComputeEffectiveScheduleSignature(DateTime localNow)
+    {
+        if (!_configService.Config.ProtectionEnabled)
+            return "OFF";
+
+        var activeKeys = _configService.Config.ProtectedApps
+            .Where(a => IsAppEffectivelyActiveNow(a, localNow))
+            .Select(a => a.Id)
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .ToList();
+
+        bool globalActive = _configService.Config.GlobalSchedule == null || _configService.Config.GlobalSchedule.IsActiveAt(localNow);
+        return $"{globalActive}|{string.Join(",", activeKeys)}";
     }
 
     public void LockAllApps(string reason = "手动锁定全部应用")
@@ -191,10 +225,11 @@ public class AppGuardService : IDisposable
             return;
         }
 
-        // Reconcile per-app effective mode cleanly (supports mixed MinimizeIntercept + BlurOverlay apps simultaneously)
+        // Reconcile per-app effective mode and per-app custom schedule cleanly
+        DateTime localNow = DateTime.Now;
         foreach (var app in _configService.Config.ProtectedApps)
         {
-            if (!app.IsEnabled)
+            if (!IsAppEffectivelyActiveNow(app, localNow))
             {
                 RemoveOverlaysForApp(app);
                 UncloakWindowsForApp(app);
@@ -233,20 +268,25 @@ public class AppGuardService : IDisposable
             return;
 
         SyncTitleRuleVirtualItems();
+        DateTime localNow = DateTime.Now;
 
-        foreach (var app in _configService.Config.ProtectedApps.Where(a => a.IsEnabled && !a.IsUnlocked))
+        foreach (var app in _configService.Config.ProtectedApps.Where(a => IsAppEffectivelyActiveNow(a, localNow) && !a.IsUnlocked))
         {
             EnforceAppWindows(app, promptIfForeground: false);
         }
 
-        foreach (var titleItem in _titleRuleVirtualItems.Values.Where(a => a.IsEnabled && !a.IsUnlocked))
+        bool globalActive = _configService.Config.GlobalSchedule == null || _configService.Config.GlobalSchedule.IsActiveAt(localNow);
+        if (globalActive)
         {
-            EnforceAppWindows(titleItem, promptIfForeground: false);
-        }
+            foreach (var titleItem in _titleRuleVirtualItems.Values.Where(a => a.IsEnabled && !a.IsUnlocked))
+            {
+                EnforceAppWindows(titleItem, promptIfForeground: false);
+            }
 
-        if (_configService.Config.ProtectTaskManager && !_taskManagerGuardItem.IsUnlocked)
-        {
-            EnforceAppWindows(_taskManagerGuardItem, promptIfForeground: false);
+            if (_configService.Config.ProtectTaskManager && !_taskManagerGuardItem.IsUnlocked)
+            {
+                EnforceAppWindows(_taskManagerGuardItem, promptIfForeground: false);
+            }
         }
     }
 
@@ -314,7 +354,7 @@ public class AppGuardService : IDisposable
             {
                 var createdApp = FindMatchingProtectedApp(hwnd);
                 if (createdApp != null &&
-                    createdApp.IsEnabled &&
+                    IsAppEffectivelyActiveNow(createdApp) &&
                     !createdApp.IsUnlocked &&
                     GetEffectiveLockMode(createdApp) == LockMode.MinimizeIntercept)
                 {
@@ -342,7 +382,7 @@ public class AppGuardService : IDisposable
         }
 
         var matchedApp = FindMatchingProtectedApp(hwnd);
-        if (matchedApp == null || !matchedApp.IsEnabled)
+        if (matchedApp == null || !IsAppEffectivelyActiveNow(matchedApp))
             return;
 
         if (eventType == Win32.EVENT_SYSTEM_MINIMIZESTART)
@@ -730,18 +770,23 @@ public class AppGuardService : IDisposable
             return;
 
         // Collect all currently locked apps whose effective mode is BlurOverlay
+        DateTime localNow = DateTime.Now;
         var overlayApps = _configService.Config.ProtectedApps
-            .Where(a => a.IsEnabled && !a.IsUnlocked && GetEffectiveLockMode(a) == LockMode.BlurOverlay)
+            .Where(a => IsAppEffectivelyActiveNow(a, localNow) && !a.IsUnlocked && GetEffectiveLockMode(a) == LockMode.BlurOverlay)
             .ToList();
 
-        overlayApps.AddRange(_titleRuleVirtualItems.Values
-            .Where(a => a.IsEnabled && !a.IsUnlocked && GetEffectiveLockMode(a) == LockMode.BlurOverlay));
-
-        if (_configService.Config.ProtectTaskManager &&
-            !_taskManagerGuardItem.IsUnlocked &&
-            GetEffectiveLockMode(_taskManagerGuardItem) == LockMode.BlurOverlay)
+        bool globalActive = _configService.Config.GlobalSchedule == null || _configService.Config.GlobalSchedule.IsActiveAt(localNow);
+        if (globalActive)
         {
-            overlayApps.Add(_taskManagerGuardItem);
+            overlayApps.AddRange(_titleRuleVirtualItems.Values
+                .Where(a => a.IsEnabled && !a.IsUnlocked && GetEffectiveLockMode(a) == LockMode.BlurOverlay));
+
+            if (_configService.Config.ProtectTaskManager &&
+                !_taskManagerGuardItem.IsUnlocked &&
+                GetEffectiveLockMode(_taskManagerGuardItem) == LockMode.BlurOverlay)
+            {
+                overlayApps.Add(_taskManagerGuardItem);
+            }
         }
 
         if (_overlays.Count == 0 && overlayApps.Count == 0)
@@ -756,7 +801,7 @@ public class AppGuardService : IDisposable
             var overlay = kv.Value;
 
             if (!Win32.IsWindow(hwnd) ||
-                !overlay.AppItem.IsEnabled ||
+                !IsAppEffectivelyActiveNow(overlay.AppItem, localNow) ||
                 overlay.AppItem.IsUnlocked ||
                 GetEffectiveLockMode(overlay.AppItem) != LockMode.BlurOverlay)
             {
@@ -801,17 +846,18 @@ public class AppGuardService : IDisposable
             _cloakedWindows.Remove(staleHwnd);
         }
 
-        // Detect GlobalSchedule transitions (entering / leaving active schedule window)
-        bool activeNow = IsGuardEffectivelyActiveNow();
-        if (activeNow != _lastScheduleActive)
+        // Detect GlobalSchedule or Per-App CustomSchedule transitions
+        DateTime localNow = DateTime.Now;
+        string schedSig = ComputeEffectiveScheduleSignature(localNow);
+        if (!string.Equals(schedSig, _lastEffectiveScheduleSignature, StringComparison.Ordinal))
         {
-            _lastScheduleActive = activeNow;
+            _lastEffectiveScheduleSignature = schedSig;
             RefreshProtectionMode();
             LockStatesChanged?.Invoke();
             return;
         }
 
-        if (!activeNow)
+        if (!IsGuardEffectivelyActiveNow())
             return;
 
         SyncTitleRuleVirtualItems();

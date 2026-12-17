@@ -38,6 +38,16 @@ public class AppConfig
     public string LockHotkeyDisplay { get; set; } = "Ctrl + Alt + L";
 
     /// <summary>
+    /// 增强版老板键：触发一键锁屏时同步最小化其他普通窗口（瞬间清屏）
+    /// </summary>
+    public bool BossKeyMinimizeOtherWindows { get; set; } = false;
+
+    /// <summary>
+    /// 增强版老板键：触发一键锁屏时同步将系统音量静音（幂等静音，不会误取消静音）
+    /// </summary>
+    public bool BossKeyMuteAudio { get; set; } = false;
+
+    /// <summary>
     /// 切走或无操作自动重锁秒数（0 表示不按时间自动重锁）
     /// </summary>
     public int AutoRelockSeconds { get; set; } = 180;
@@ -130,14 +140,31 @@ public class AppConfig
 public enum WebRuleMode
 {
     /// <summary>
-    /// 引擎 A：UI Automation 网页隐私锁（访问敏感网站时弹出模糊遮罩与密码/Hello 验证，不关闭其他标签页）
+    /// 引擎 A：UI Automation 网页隐私锁（按回车访问敏感网站时弹出模糊遮罩与密码/Hello 验证，不关闭其他标签页）
     /// </summary>
     PrivacyLock = 0,
 
     /// <summary>
     /// 引擎 B：浏览器官方企业策略 URLBlocklist（零闪屏底层硬屏蔽，无视无痕/DoH/代理）
     /// </summary>
-    HardBlock = 1
+    HardBlock = 1,
+
+    /// <summary>
+    /// 引擎 A：直接拦截模式（不弹密码框，按回车访问即直接重定向到指定网址或关闭该标签页）
+    /// </summary>
+    DirectIntercept = 2,
+
+    /// <summary>
+    /// 引擎 A：仅监控告警模式（不弹窗不拦截，命中即静默写入高危安全审计日志）
+    /// </summary>
+    MonitorAlertOnly = 3
+}
+
+public enum WebInterceptAction
+{
+    KeepOverlay = 0,
+    CloseTab = 1,
+    RedirectToUrl = 2
 }
 
 public class ScheduleConfig
@@ -252,14 +279,45 @@ public class WebGuardRule : INotifyPropertyChanged
     public WebRuleMode Mode { get; set; } = WebRuleMode.PrivacyLock;
 
     /// <summary>
-    /// 隐私锁模式下，用户取消验证后是否自动发送 Ctrl+W 关闭该敏感标签页
+    /// 隐私锁/直接拦截模式的拦截后动作：保持遮罩 / 关闭该标签页 / 重定向到指定网址
     /// </summary>
-    public bool AutoCloseTabOnCancel { get; set; } = true;
+    public WebInterceptAction InterceptAction { get; set; } = WebInterceptAction.CloseTab;
+
+    /// <summary>
+    /// 拦截后重定向的目标地址（InterceptAction == RedirectToUrl 时生效，如 about:blank 或 https://www.bing.com）
+    /// </summary>
+    public string RedirectUrl { get; set; } = "about:blank";
+
+    /// <summary>
+    /// 兼容旧版配置字段：读取 v1.2.0 配置时自动映射到 InterceptAction
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool? AutoCloseTabOnCancel
+    {
+        get => null;
+        set
+        {
+            if (value.HasValue && InterceptAction == WebInterceptAction.CloseTab && !value.Value)
+            {
+                InterceptAction = WebInterceptAction.KeepOverlay;
+            }
+        }
+    }
 
     /// <summary>
     /// 隐私锁验证通过后的临时放行时长（秒）
     /// </summary>
     public int UnlockDurationSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// 网页隐私锁放行后，一旦切走该敏感标签页或离开浏览器是否立刻重新上锁
+    /// </summary>
+    public bool RelockOnTabLeave { get; set; } = false;
+
+    /// <summary>
+    /// 单条网站规则的独立定时守护日程（启用后覆盖全局日程）
+    /// </summary>
+    public ScheduleConfig? CustomSchedule { get; set; }
 
     public bool IsEnabled
     {
@@ -300,7 +358,13 @@ public class WebGuardRule : INotifyPropertyChanged
     public bool IsHardBlock => Mode == WebRuleMode.HardBlock;
 
     [JsonIgnore]
-    public string ModeBadgeText => Mode == WebRuleMode.HardBlock ? "强力屏蔽" : "网页隐私锁";
+    public string ModeBadgeText => Mode switch
+    {
+        WebRuleMode.HardBlock => "强力屏蔽",
+        WebRuleMode.DirectIntercept => "直接拦截",
+        WebRuleMode.MonitorAlertOnly => "仅监控告警",
+        _ => "网页隐私锁"
+    };
 
     [JsonIgnore]
     public string StatusBadgeText
@@ -313,16 +377,49 @@ public class WebGuardRule : INotifyPropertyChanged
                 int mins = Math.Max(1, (int)Math.Ceiling(TimeSpan.FromTicks(TempAllowUntilUtcTicks - DateTime.UtcNow.Ticks).TotalMinutes));
                 return $"临时放行({mins}分)";
             }
-            return Mode == WebRuleMode.HardBlock ? "已阻断" : "守护中";
+            if (CustomSchedule is { Enabled: true } && !CustomSchedule.IsActiveAt(DateTime.Now))
+            {
+                return "时段休眠";
+            }
+            return Mode switch
+            {
+                WebRuleMode.HardBlock => "已阻断",
+                WebRuleMode.DirectIntercept => InterceptAction == WebInterceptAction.RedirectToUrl ? "重定向" : "自动关闭",
+                WebRuleMode.MonitorAlertOnly => "静默审计",
+                _ => "守护中"
+            };
         }
     }
 
     [JsonIgnore]
-    public string DetailSummaryText =>
-        Mode == WebRuleMode.HardBlock
-            ? "Chrome/Edge/Firefox 官方底层策略阻断（无视无痕与代理）"
-            : $"访问时遮罩并要求验证 · 解锁放行 {Math.Max(1, UnlockDurationSeconds / 60)} 分钟" +
-              (AutoCloseTabOnCancel ? " · 取消自动关标签" : " · 取消保持遮罩");
+    public string DetailSummaryText
+    {
+        get
+        {
+            string actionDesc = InterceptAction switch
+            {
+                WebInterceptAction.RedirectToUrl => $"重定向至 {(string.IsNullOrWhiteSpace(RedirectUrl) ? "about:blank" : RedirectUrl)}",
+                WebInterceptAction.CloseTab => "自动关标签",
+                _ => "保持遮罩"
+            };
+
+            string baseDesc = Mode switch
+            {
+                WebRuleMode.HardBlock => "Chrome/Edge/Firefox 官方底层策略阻断（无视无痕与代理）",
+                WebRuleMode.DirectIntercept => $"回车访问免弹窗直接拦截 · {actionDesc}",
+                WebRuleMode.MonitorAlertOnly => "命中时不拦截，仅静默写入高危安全审计日志",
+                _ => $"回车访问验证 · 放行 {Math.Max(1, UnlockDurationSeconds / 60)} 分钟" +
+                     (RelockOnTabLeave ? " · 切走即重锁" : string.Empty) +
+                     $" · 取消时{actionDesc}"
+            };
+
+            if (CustomSchedule is { Enabled: true })
+            {
+                baseDesc += $" · 独立时段：{CustomSchedule.SummaryText}";
+            }
+            return baseDesc;
+        }
+    }
 
     public void NotifyStatusChanged()
     {
@@ -416,9 +513,15 @@ public class ProtectedAppItem : INotifyPropertyChanged
     /// </summary>
     public bool? CustomRelockOnMinimize { get; set; }
 
+    /// <summary>
+    /// 单应用独立定时守护日程（启用后覆盖全局日程）
+    /// </summary>
+    public ScheduleConfig? CustomSchedule { get; set; }
+
     [JsonIgnore]
     public bool HasCustomPolicy =>
-        CustomLockMode.HasValue || CustomAutoRelockSeconds.HasValue || CustomRelockOnMinimize.HasValue;
+        CustomLockMode.HasValue || CustomAutoRelockSeconds.HasValue || CustomRelockOnMinimize.HasValue ||
+        (CustomSchedule is { Enabled: true });
 
     [JsonIgnore]
     public string PolicySummaryText
@@ -440,6 +543,10 @@ public class ProtectedAppItem : INotifyPropertyChanged
             if (CustomRelockOnMinimize.HasValue)
             {
                 parts.Add(CustomRelockOnMinimize.Value ? "隐藏即锁" : "隐藏不锁");
+            }
+            if (CustomSchedule is { Enabled: true })
+            {
+                parts.Add($"时段 {CustomSchedule.SummaryText}");
             }
             return "独立：" + string.Join(" · ", parts);
         }

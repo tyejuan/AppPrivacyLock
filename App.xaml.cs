@@ -332,6 +332,7 @@ public partial class App : System.Windows.Application
         try
         {
             using var roConfig = new ConfigService(readOnlyMode: true);
+            using var extAudit = new AuditLogService(roConfig.ConfigDirectory, externalAppendOnly: true);
             bool needsAuth = roConfig.HasPassword() || roConfig.Config.EnableSelfProtection;
 
             if (needsAuth)
@@ -343,14 +344,24 @@ public partial class App : System.Windows.Application
                     isUpgrade ? "升级安装应用界面隐私锁" : "卸载应用界面隐私锁",
                     isUpgrade
                         ? "覆盖升级程序并暂停当前守护需要验证身份"
-                        : "卸载程序并移除所有隐私保护需要验证身份");
+                        : "卸载程序并移除所有隐私保护需要验证身份",
+                    extAudit);
 
                 bool? ok = unlockWindow.ShowDialog();
                 if (ok != true || !unlockWindow.IsAuthenticated)
                 {
+                    extAudit.Record(
+                        AuditLevel.Alert,
+                        isUpgrade ? "升级拦截" : "卸载拦截",
+                        isUpgrade ? "覆盖升级身份验证未通过或已取消，升级已中止" : "卸载程序身份验证未通过或已取消，卸载已中止");
                     return 1;
                 }
             }
+
+            extAudit.Record(
+                AuditLevel.Warn,
+                isUpgrade ? "覆盖升级" : "卸载授权",
+                isUpgrade ? "已通过身份验证授权覆盖升级，通知主程序和平退出" : "已通过身份验证授权卸载，停止守护并清理策略");
 
             if (!isUpgrade)
             {

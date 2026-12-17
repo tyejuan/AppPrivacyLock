@@ -143,12 +143,12 @@ public static class WebPolicyService
         if (!config.ProtectionEnabled || !config.WebGuardEnabled)
             return payload;
 
-        if (config.GlobalSchedule != null && !config.GlobalSchedule.IsActiveAt(DateTime.Now))
-            return payload;
-
+        DateTime localNow = DateTime.Now;
         foreach (var rule in config.WebRules)
         {
-            if (!rule.IsEnabled || rule.Mode != WebRuleMode.HardBlock || rule.IsTemporarilyAllowed)
+            if (rule.Mode != WebRuleMode.HardBlock ||
+                rule.IsTemporarilyAllowed ||
+                !WebGuardService.IsRuleActiveBySchedule(config, rule, localNow))
                 continue;
 
             string norm = NormalizeForBrowserPolicy(rule.Pattern);

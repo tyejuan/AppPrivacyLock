@@ -35,6 +35,8 @@ public static class ConfigBackupCrypto
         public bool RelockOnMinimize { get; set; } = true;
         public bool RelockOnSessionLock { get; set; } = true;
         public bool MinimizeToTrayOnClose { get; set; } = true;
+        public bool BossKeyMinimizeOtherWindows { get; set; } = false;
+        public bool BossKeyMuteAudio { get; set; } = false;
         public bool WebGuardEnabled { get; set; } = true;
         public bool EnableWebVisitAuditLog { get; set; } = false;
         public bool UseHostsFallbackForHardBlock { get; set; } = false;
@@ -56,6 +58,8 @@ public static class ConfigBackupCrypto
             RelockOnMinimize = config.RelockOnMinimize,
             RelockOnSessionLock = config.RelockOnSessionLock,
             MinimizeToTrayOnClose = config.MinimizeToTrayOnClose,
+            BossKeyMinimizeOtherWindows = config.BossKeyMinimizeOtherWindows,
+            BossKeyMuteAudio = config.BossKeyMuteAudio,
             WebGuardEnabled = config.WebGuardEnabled,
             EnableWebVisitAuditLog = config.EnableWebVisitAuditLog,
             UseHostsFallbackForHardBlock = config.UseHostsFallbackForHardBlock,

@@ -70,11 +70,47 @@
                 <!-- 3. Relock on Minimize / Tray Hide -->
                 <TextBlock Text="最小化或隐藏至托盘后自动重锁" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
                 <TextBlock Text="适用于微信/QQ 等点 × 缩回托盘即立刻上锁的场景" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,8"/>
-                <ComboBox x:Name="RelockMinimizeCombo" Style="{StaticResource DarkComboBox}">
+                <ComboBox x:Name="RelockMinimizeCombo" Style="{StaticResource DarkComboBox}" Margin="0,0,0,16">
                     <ComboBoxItem Content="跟随全局策略" Tag="follow"/>
                     <ComboBoxItem Content="开启（最小化或隐藏托盘后立即重锁）" Tag="true"/>
                     <ComboBoxItem Content="关闭（仅按超时或手动重锁）" Tag="false"/>
                 </ComboBox>
+
+                <!-- 4. Independent Schedule -->
+                <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,0,0,12"/>
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="单应用独立定时日程" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                        <TextBlock Text="开启后覆盖全局日程，按本应用专属时段自动上锁" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <CheckBox x:Name="AppScheduleCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="AppScheduleCheckBox_Click"/>
+                </Grid>
+
+                <StackPanel x:Name="AppSchedulePanel" Visibility="Collapsed" Margin="0,4,0,0">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <CheckBox x:Name="DayMonCheck" Content="一" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DayTueCheck" Content="二" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DayWedCheck" Content="三" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DayThuCheck" Content="四" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DayFriCheck" Content="五" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DaySatCheck" Content="六" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DaySunCheck" Content="日" Foreground="{StaticResource TextPrimary}" IsChecked="True"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="时段：" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="StartHourCombo" Width="58" Style="{StaticResource DarkComboBox}"/>
+                        <TextBlock Text=":" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
+                        <ComboBox x:Name="StartMinCombo" Width="58" Style="{StaticResource DarkComboBox}"/>
+                        <TextBlock Text="至" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="8,0"/>
+                        <ComboBox x:Name="EndHourCombo" Width="58" Style="{StaticResource DarkComboBox}"/>
+                        <TextBlock Text=":" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
+                        <ComboBox x:Name="EndMinCombo" Width="58" Style="{StaticResource DarkComboBox}"/>
+                    </StackPanel>
+                </StackPanel>
             </StackPanel>
         </Border>
 

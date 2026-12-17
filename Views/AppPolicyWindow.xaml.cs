@@ -14,6 +14,7 @@ public partial class AppPolicyWindow : Window
     public LockMode? SelectedLockMode { get; private set; }
     public int? SelectedAutoRelockSeconds { get; private set; }
     public bool? SelectedRelockOnMinimize { get; private set; }
+    public ScheduleConfig? SelectedCustomSchedule { get; private set; }
 
     public AppPolicyWindow(ProtectedAppItem appItem)
     {
@@ -21,6 +22,19 @@ public partial class AppPolicyWindow : Window
         _appItem = appItem;
 
         SourceInitialized += (_, _) => Win32.EnableDarkTitleBar(new WindowInteropHelper(this).Handle);
+
+        for (int h = 0; h < 24; h++)
+        {
+            string s = h.ToString("D2");
+            StartHourCombo.Items.Add(s);
+            EndHourCombo.Items.Add(s);
+        }
+        foreach (int m in new[] { 0, 15, 30, 45 })
+        {
+            string s = m.ToString("D2");
+            StartMinCombo.Items.Add(s);
+            EndMinCombo.Items.Add(s);
+        }
 
         AppNameText.Text = appItem.DisplayName;
         ProcessNameText.Text = $"{appItem.ProcessName}.exe";
@@ -61,6 +75,26 @@ public partial class AppPolicyWindow : Window
             _ => "follow"
         };
         SelectByTag(RelockMinimizeCombo, minTag);
+
+        var sched = _appItem.CustomSchedule ?? new ScheduleConfig();
+        AppScheduleCheckBox.IsChecked = sched.Enabled;
+        AppSchedulePanel.Visibility = sched.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        DayMonCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Monday);
+        DayTueCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Tuesday);
+        DayWedCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Wednesday);
+        DayThuCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Thursday);
+        DayFriCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Friday);
+        DaySatCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Saturday);
+        DaySunCheck.IsChecked = sched.IsDayEnabled(DayOfWeek.Sunday);
+        StartHourCombo.SelectedIndex = Math.Clamp(sched.StartMinutes / 60, 0, 23);
+        StartMinCombo.SelectedIndex = Math.Clamp((sched.StartMinutes % 60) / 15, 0, 3);
+        EndHourCombo.SelectedIndex = Math.Clamp(sched.EndMinutes / 60, 0, 23);
+        EndMinCombo.SelectedIndex = Math.Clamp((sched.EndMinutes % 60) / 15, 0, 3);
+    }
+
+    private void AppScheduleCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        AppSchedulePanel.Visibility = AppScheduleCheckBox.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private static void SelectByTag(System.Windows.Controls.ComboBox combo, string tag)
@@ -81,6 +115,8 @@ public partial class AppPolicyWindow : Window
         LockModeCombo.SelectedIndex = 0;
         RelockTimeoutCombo.SelectedIndex = 0;
         RelockMinimizeCombo.SelectedIndex = 0;
+        AppScheduleCheckBox.IsChecked = false;
+        AppSchedulePanel.Visibility = Visibility.Collapsed;
     }
 
     private void SaveButton_Click(object sender, RoutedEventArgs e)
@@ -103,6 +139,28 @@ public partial class AppPolicyWindow : Window
             "false" => false,
             _ => null
         };
+
+        if (AppScheduleCheckBox.IsChecked == true)
+        {
+            var s = new ScheduleConfig
+            {
+                Enabled = true,
+                StartMinutes = Math.Max(0, StartHourCombo.SelectedIndex) * 60 + Math.Max(0, StartMinCombo.SelectedIndex) * 15,
+                EndMinutes = Math.Max(0, EndHourCombo.SelectedIndex) * 60 + Math.Max(0, EndMinCombo.SelectedIndex) * 15
+            };
+            s.SetDayEnabled(DayOfWeek.Monday, DayMonCheck.IsChecked == true);
+            s.SetDayEnabled(DayOfWeek.Tuesday, DayTueCheck.IsChecked == true);
+            s.SetDayEnabled(DayOfWeek.Wednesday, DayWedCheck.IsChecked == true);
+            s.SetDayEnabled(DayOfWeek.Thursday, DayThuCheck.IsChecked == true);
+            s.SetDayEnabled(DayOfWeek.Friday, DayFriCheck.IsChecked == true);
+            s.SetDayEnabled(DayOfWeek.Saturday, DaySatCheck.IsChecked == true);
+            s.SetDayEnabled(DayOfWeek.Sunday, DaySunCheck.IsChecked == true);
+            SelectedCustomSchedule = s;
+        }
+        else
+        {
+            SelectedCustomSchedule = null;
+        }
 
         DialogResult = true;
         Close();

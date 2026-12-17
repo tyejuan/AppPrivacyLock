@@ -16,8 +16,12 @@ internal static class Win32
     public const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
 
     public const byte VK_CONTROL = 0x11;
+    public const byte VK_RETURN = 0x0D;
+    public const byte VK_L_KEY = 0x4C;
     public const byte VK_W = 0x57;
     public const uint KEYEVENTF_KEYUP = 0x0002;
+    public const uint KEYEVENTF_UNICODE = 0x0004;
+    public const uint INPUT_KEYBOARD = 1;
 
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
@@ -106,6 +110,44 @@ internal static class Win32
         public uint cbSize;
         public uint dwTime;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint type;
+        public InputUnion u;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
     [DllImport("user32.dll")]
     public static extern IntPtr SetWinEventHook(
@@ -265,10 +307,108 @@ internal static class Win32
 
         ForceForegroundWindow(targetHwnd);
         Thread.Sleep(40);
-        keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
-        keybd_event(VK_W, 0, 0, UIntPtr.Zero);
-        keybd_event(VK_W, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-        keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        SendKeyCombo(VK_CONTROL, VK_W);
+    }
+
+    /// <summary>
+    /// 通过 Ctrl+L + 原生 Win32 SendInput(KEYEVENTF_UNICODE) + Enter 将浏览器当前标签页重定向到指定网址。
+    /// 全程不接触剪贴板、不受中文输入法影响、免浏览器扩展，兼容 Chrome/Edge/Firefox/Brave/360/QQ 等浏览器。
+    /// </summary>
+    public static void NavigateBrowserToUrl(IntPtr targetHwnd, string targetUrl)
+    {
+        if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd))
+            return;
+
+        string normalizedUrl = NormalizeRedirectUrl(targetUrl);
+        ForceForegroundWindow(targetHwnd);
+        Thread.Sleep(35);
+
+        // Focus & select entire address bar
+        SendKeyCombo(VK_CONTROL, VK_L_KEY);
+        Thread.Sleep(45);
+
+        // Type target URL atomically via Unicode scan codes (zero clipboard mutation, IME-proof)
+        var inputs = new List<INPUT>(normalizedUrl.Length * 2 + 2);
+        foreach (char ch in normalizedUrl)
+        {
+            inputs.Add(new INPUT
+            {
+                type = INPUT_KEYBOARD,
+                u = new InputUnion
+                {
+                    ki = new KEYBDINPUT { wVk = 0, wScan = ch, dwFlags = KEYEVENTF_UNICODE }
+                }
+            });
+            inputs.Add(new INPUT
+            {
+                type = INPUT_KEYBOARD,
+                u = new InputUnion
+                {
+                    ki = new KEYBDINPUT { wVk = 0, wScan = ch, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP }
+                }
+            });
+        }
+
+        // Press Enter to commit navigation
+        inputs.Add(new INPUT
+        {
+            type = INPUT_KEYBOARD,
+            u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = 0 } }
+        });
+        inputs.Add(new INPUT
+        {
+            type = INPUT_KEYBOARD,
+            u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = KEYEVENTF_KEYUP } }
+        });
+
+        INPUT[] arr = inputs.ToArray();
+        SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+    }
+
+    public static string NormalizeRedirectUrl(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "about:blank";
+
+        string s = raw.Trim();
+        if (s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            s.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            s.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
+            s.StartsWith("chrome://", StringComparison.OrdinalIgnoreCase) ||
+            s.StartsWith("edge://", StringComparison.OrdinalIgnoreCase))
+        {
+            return s;
+        }
+        return "https://" + s;
+    }
+
+    private static void SendKeyCombo(byte modifierVk, byte keyVk)
+    {
+        var inputs = new INPUT[]
+        {
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = modifierVk, dwFlags = 0 } } },
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = keyVk, dwFlags = 0 } } },
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = keyVk, dwFlags = KEYEVENTF_KEYUP } } },
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = modifierVk, dwFlags = KEYEVENTF_KEYUP } } }
+        };
+        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+    }
+
+    public static void MinimizeAllOtherTopLevelWindows(IntPtr excludeSelfHwnd)
+    {
+        uint selfPid = (uint)Environment.ProcessId;
+        EnumWindows((hwnd, _) =>
+        {
+            if (hwnd == excludeSelfHwnd || !IsStandardTopLevelWindow(hwnd) || IsIconic(hwnd))
+                return true;
+
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == selfPid)
+                return true;
+
+            ShowWindowAsync(hwnd, SW_MINIMIZE);
+            return true;
+        }, IntPtr.Zero);
     }
 
     [DllImport("user32.dll")]
