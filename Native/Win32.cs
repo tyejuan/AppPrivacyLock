@@ -209,29 +209,43 @@ internal static class Win32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
 
-    public static void ForceForegroundWindow(IntPtr hWnd)
+    public static bool ForceForegroundWindow(IntPtr hWnd)
     {
         if (hWnd == IntPtr.Zero || !IsWindow(hWnd))
-            return;
+            return false;
+
+        if (GetForegroundWindow() == hWnd)
+            return true;
 
         IntPtr fgHwnd = GetForegroundWindow();
         uint curThread = GetCurrentThreadId();
         uint fgThread = fgHwnd != IntPtr.Zero ? GetWindowThreadProcessId(fgHwnd, out _) : 0;
+        uint targetThread = GetWindowThreadProcessId(hWnd, out _);
 
-        bool attached = false;
+        bool attachedFg = false;
+        bool attachedTarget = false;
         if (fgThread != 0 && fgThread != curThread)
         {
-            attached = AttachThreadInput(curThread, fgThread, true);
+            attachedFg = AttachThreadInput(curThread, fgThread, true);
+        }
+        if (targetThread != 0 && targetThread != curThread && targetThread != fgThread)
+        {
+            attachedTarget = AttachThreadInput(curThread, targetThread, true);
         }
 
         try
         {
             BringWindowToTop(hWnd);
             SetForegroundWindow(hWnd);
+            return GetForegroundWindow() == hWnd;
         }
         finally
         {
-            if (attached)
+            if (attachedTarget)
+            {
+                AttachThreadInput(curThread, targetThread, false);
+            }
+            if (attachedFg)
             {
                 AttachThreadInput(curThread, fgThread, false);
             }
@@ -301,6 +315,11 @@ internal static class Win32
     [DllImport("user32.dll")]
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
+    public static void SendCtrlWOnly()
+    {
+        SendKeyCombo(VK_CONTROL, VK_W);
+    }
+
     public static void SendCtrlWToWindow(IntPtr targetHwnd)
     {
         if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd))
@@ -311,24 +330,12 @@ internal static class Win32
         SendKeyCombo(VK_CONTROL, VK_W);
     }
 
-    /// <summary>
-    /// 通过 Ctrl+L + 原生 Win32 SendInput(KEYEVENTF_UNICODE) + Enter 将浏览器当前标签页重定向到指定网址。
-    /// 全程不接触剪贴板、不受中文输入法影响、免浏览器扩展，兼容 Chrome/Edge/Firefox/Brave/360/QQ 等浏览器。
-    /// </summary>
-    public static void NavigateBrowserToUrl(IntPtr targetHwnd, string targetUrl)
+    public static void TypeUrlAndEnter(string targetUrl)
     {
-        if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd))
-            return;
-
         string normalizedUrl = NormalizeRedirectUrl(targetUrl);
-        ForceForegroundWindow(targetHwnd);
-        Thread.Sleep(35);
-
-        // Focus & select entire address bar
         SendKeyCombo(VK_CONTROL, VK_L_KEY);
         Thread.Sleep(45);
 
-        // Type target URL atomically via Unicode scan codes (zero clipboard mutation, IME-proof)
         var inputs = new List<INPUT>(normalizedUrl.Length * 2 + 2);
         foreach (char ch in normalizedUrl)
         {
@@ -350,7 +357,6 @@ internal static class Win32
             });
         }
 
-        // Press Enter to commit navigation
         inputs.Add(new INPUT
         {
             type = INPUT_KEYBOARD,
@@ -364,6 +370,20 @@ internal static class Win32
 
         INPUT[] arr = inputs.ToArray();
         SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+    }
+
+    /// <summary>
+    /// 通过 Ctrl+L + 原生 Win32 SendInput(KEYEVENTF_UNICODE) + Enter 将浏览器当前标签页重定向到指定网址。
+    /// 全程不接触剪贴板、不受中文输入法影响、免浏览器扩展，兼容 Chrome/Edge/Firefox/Brave/360/QQ 等浏览器。
+    /// </summary>
+    public static void NavigateBrowserToUrl(IntPtr targetHwnd, string targetUrl)
+    {
+        if (targetHwnd == IntPtr.Zero || !IsWindow(targetHwnd))
+            return;
+
+        ForceForegroundWindow(targetHwnd);
+        Thread.Sleep(35);
+        TypeUrlAndEnter(targetUrl);
     }
 
     public static string NormalizeRedirectUrl(string raw)

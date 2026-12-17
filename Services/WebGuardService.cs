@@ -85,6 +85,7 @@ public class WebGuardService : IDisposable
     private readonly ConcurrentDictionary<IntPtr, long> _redirectCooldownUntilTicks = new();
     private readonly ConcurrentDictionary<string, long> _alertCooldownUntilTicks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<IntPtr, (string Url, string CleanTitle)> _lastCommittedPageByHwnd = new();
+    private readonly ConcurrentDictionary<IntPtr, (string Title, int Streak)> _cancelStreakByHwnd = new();
 
     private LockOverlayWindow? _reusableWebOverlay;
     private IntPtr _overlayTargetHwnd;
@@ -1235,48 +1236,102 @@ public class WebGuardService : IDisposable
             ShowReusableWebOverlayOnUi(browserHwnd, rule, displayTarget, keepCurtainTopMost: true);
             _reusableWebOverlay?.SetCenterCardVisible(false);
 
-            // Re-enable browser input ONLY (do NOT hide the dark curtain!) so Ctrl+W / Ctrl+L reaches the browser
+            // Re-enable browser input FIRST, then transfer real foreground focus ON THE UI THREAD!
             RestoreBrowserInput(browserHwnd);
-
+            string beforeTitle = Win32.GetWindowTitle(browserHwnd);
             bool isRedirect = rule.InterceptAction == WebInterceptAction.RedirectToUrl;
-            await Task.Run(() =>
-            {
-                if (isRedirect)
-                {
-                    string safeTarget = DoesRedirectConflictWithPattern(rule.RedirectUrl, rule.Pattern)
-                        ? "about:blank"
-                        : Win32.NormalizeRedirectUrl(rule.RedirectUrl);
-                    Win32.NavigateBrowserToUrl(browserHwnd, safeTarget);
-                    _auditLogService.Record(AuditLevel.Warn, "网页重定向",
-                        $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并重定向至 {safeTarget}");
-                    Log($"已将受限网页重定向至：{safeTarget}");
-                }
-                else
-                {
-                    Win32.SendCtrlWToWindow(browserHwnd);
-                    _auditLogService.Record(AuditLevel.Warn, "网页拦截",
-                        $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并关闭该标签页");
-                    Log($"已关闭受限标签页：{rule.Name}");
-                }
-            });
 
-            // Wait behind the dark curtain for browser to finish closing the tab or committing the redirect
-            await Task.Delay(isRedirect ? 380 : 210);
+            // Ensure browser genuinely owns foreground on UI thread before dispatching Ctrl+W / Ctrl+L
+            await EnsureBrowserForegroundOnUiAsync(browserHwnd);
 
-            // Only apply a short redirect settle cooldown for RedirectToUrl; NEVER blind CloseTab!
             if (isRedirect)
             {
+                string safeTarget = DoesRedirectConflictWithPattern(rule.RedirectUrl, rule.Pattern)
+                    ? "about:blank"
+                    : Win32.NormalizeRedirectUrl(rule.RedirectUrl);
+
+                await Task.Run(() => Win32.TypeUrlAndEnter(safeTarget));
+                _auditLogService.Record(AuditLevel.Warn, "网页重定向",
+                    $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并重定向至 {safeTarget}");
+                Log($"已将受限网页重定向至：{safeTarget}");
+
+                await Task.Delay(380);
                 _redirectCooldownUntilTicks[browserHwnd] = Environment.TickCount64 + 350;
                 HideWebOverlayOnUi();
                 return;
             }
 
-            // Inspect the newly exposed tab BEHIND the curtain before deciding whether to lift the curtain!
+            // CloseTab: focus browser on UI thread and send Ctrl+W once (retry only if focus wasn't acquired)
+            bool gotFocus = await EnsureBrowserForegroundOnUiAsync(browserHwnd);
+            Win32.SendCtrlWOnly();
+
+            bool tabClosedOrChanged = false;
+            long waitDeadline = Environment.TickCount64 + 260;
+            while (Environment.TickCount64 < waitDeadline)
+            {
+                await Task.Delay(45);
+                if (!Win32.IsWindow(browserHwnd) || !Win32.IsWindowVisible(browserHwnd) || Win32.IsIconic(browserHwnd))
+                {
+                    tabClosedOrChanged = true;
+                    break;
+                }
+                string curTitle = Win32.GetWindowTitle(browserHwnd);
+                if (!string.Equals(curTitle, beforeTitle, StringComparison.Ordinal))
+                {
+                    tabClosedOrChanged = true;
+                    break;
+                }
+            }
+
+            // If focus wasn't confirmed AND title didn't change, retry focus + Ctrl+W once
+            if (!tabClosedOrChanged && !gotFocus && Win32.IsWindow(browserHwnd))
+            {
+                await EnsureBrowserForegroundOnUiAsync(browserHwnd);
+                Win32.SendCtrlWOnly();
+                await Task.Delay(220);
+                if (!Win32.IsWindow(browserHwnd) || !Win32.IsWindowVisible(browserHwnd) || Win32.IsIconic(browserHwnd) ||
+                    !string.Equals(Win32.GetWindowTitle(browserHwnd), beforeTitle, StringComparison.Ordinal))
+                {
+                    tabClosedOrChanged = true;
+                }
+            }
+
+            _auditLogService.Record(AuditLevel.Warn, "网页拦截",
+                $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并关闭该标签页");
+            Log($"已关闭受限标签页：{rule.Name}");
+
+            // If browser exited (was the last tab) or hid, lift curtain immediately
             if (!Win32.IsWindow(browserHwnd) || !Win32.IsWindowVisible(browserHwnd) || Win32.IsIconic(browserHwnd))
             {
+                _cancelStreakByHwnd.TryRemove(browserHwnd, out _);
                 HideWebOverlayOnUi();
                 return;
             }
+
+            if (tabClosedOrChanged)
+            {
+                _cancelStreakByHwnd.TryRemove(browserHwnd, out _);
+            }
+            else
+            {
+                // Track repeated unchanged title cancels: distinguishes identical sibling tabs from stubborn beforeunload tabs
+                var prev = _cancelStreakByHwnd.GetOrAdd(browserHwnd, (beforeTitle, 0));
+                int nextStreak = string.Equals(prev.Title, beforeTitle, StringComparison.Ordinal) ? prev.Streak + 1 : 1;
+                _cancelStreakByHwnd[browserHwnd] = (beforeTitle, nextStreak);
+
+                if (nextStreak >= 2)
+                {
+                    _cancelStreakByHwnd.TryRemove(browserHwnd, out _);
+                    Win32.ShowWindowAsync(browserHwnd, Win32.SW_MINIMIZE);
+                    await Task.Delay(80);
+                    HideWebOverlayOnUi();
+                    Log("标签页暂无法关闭（可能含离开提示或为最后一个不可关标签），已自动最小化浏览器窗口");
+                    return;
+                }
+            }
+
+            // Brief settle for newly focused tab's address bar to update behind curtain
+            await Task.Delay(60);
 
             bool nextTabIsProtected = await CheckIfCurrentTabStillProtectedAsync(browserHwnd, browserName);
             if (!nextTabIsProtected)
@@ -1285,7 +1340,6 @@ public class WebGuardService : IDisposable
             }
             else
             {
-                // Keep dark curtain solidly covering the next protected tab and re-disable input immediately!
                 if (_disabledBrowserWindows.Add(browserHwnd))
                 {
                     Win32.EnableWindow(browserHwnd, false);
@@ -1297,6 +1351,20 @@ public class WebGuardService : IDisposable
             _curtainTransitionInFlight = false;
             _wakeEvent.Set();
         }
+    }
+
+    private async Task<bool> EnsureBrowserForegroundOnUiAsync(IntPtr browserHwnd)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            if (Win32.ForceForegroundWindow(browserHwnd))
+            {
+                await Task.Delay(35);
+                return true;
+            }
+            await Task.Delay(35);
+        }
+        return Win32.GetForegroundWindow() == browserHwnd;
     }
 
     private Task<bool> CheckIfCurrentTabStillProtectedAsync(IntPtr browserHwnd, string browserName)
