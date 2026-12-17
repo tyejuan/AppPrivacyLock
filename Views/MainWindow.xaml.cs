@@ -1,0 +1,1362 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using AppPrivacyLock.Models;
+using AppPrivacyLock.Native;
+using AppPrivacyLock.Services;
+using Forms = System.Windows.Forms;
+
+namespace AppPrivacyLock.Views;
+
+public partial class MainWindow : Window
+{
+    private const int HOTKEY_LOCK_ALL_ID = 9001;
+
+    private static readonly HashSet<string> CriticalSystemProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AppPrivacyLock",
+        "explorer",
+        "dwm",
+        "csrss",
+        "winlogon",
+        "wininit",
+        "lsass",
+        "services",
+        "smss",
+        "svchost",
+        "sihost",
+        "ShellExperienceHost",
+        "StartMenuExperienceHost",
+        "SearchHost",
+        "LockApp",
+        "TextInputHost",
+        "conhost",
+        "fontdrvhost"
+    };
+
+    private readonly ConfigService _configService;
+    private readonly WindowsHelloService _helloService;
+    private readonly ProcessCatalogService _catalogService;
+    private readonly AppGuardService _guardService;
+    private readonly WatchdogService _watchdogService;
+    private readonly AuditLogService _auditLogService;
+
+    private readonly ObservableCollection<ProtectedAppItem> _appsCollection;
+    private readonly ObservableCollection<AuditLogEntry> _auditCollection = new();
+    private Forms.NotifyIcon? _trayIcon;
+    private Icon? _trayActiveIcon;
+    private Icon? _trayPausedIcon;
+    private Forms.ToolStripMenuItem? _trayStatusItem;
+    private Forms.ToolStripMenuItem? _trayLockAllItem;
+    private Forms.ToolStripMenuItem? _trayToggleItem;
+    private HwndSource? _hwndSource;
+    private bool _isInitializing = true;
+    private bool _forceExit = false;
+    private bool _isPromptingAuth = false;
+
+    public MainWindow(
+        ConfigService configService,
+        WindowsHelloService helloService,
+        ProcessCatalogService catalogService,
+        AppGuardService guardService,
+        WatchdogService watchdogService,
+        AuditLogService auditLogService)
+    {
+        InitializeComponent();
+
+        _configService = configService;
+        _helloService = helloService;
+        _catalogService = catalogService;
+        _guardService = guardService;
+        _watchdogService = watchdogService;
+        _auditLogService = auditLogService;
+
+        _appsCollection = new ObservableCollection<ProtectedAppItem>(_configService.Config.ProtectedApps);
+        ProtectedAppsItemsControl.ItemsSource = _appsCollection;
+        AuditLogListView.ItemsSource = _auditCollection;
+
+        _guardService.StatusLogged += msg => Dispatcher.BeginInvoke(() => LogStatusText.Text = msg);
+        _guardService.LockStatesChanged += () => Dispatcher.BeginInvoke(RefreshUIState);
+        _guardService.SessionLocked += () => Dispatcher.BeginInvoke(AutoHideMainWindowIfProtected);
+        _watchdogService.StatusLogged += msg => Dispatcher.BeginInvoke(() =>
+        {
+            LogStatusText.Text = msg;
+            _auditLogService.Record(AuditLevel.Alert, "看门狗守护", msg);
+        });
+        _auditLogService.EntryAdded += entry => Dispatcher.BeginInvoke(() => OnAuditEntryAdded(entry));
+        _auditLogService.EntriesReset += () => Dispatcher.BeginInvoke(RefreshAuditLogs);
+
+        LoadSettingsToUI();
+        InitializeTrayIcon();
+        UpdatePrivilegeUI();
+        RefreshAuditLogs();
+
+        Loaded += MainWindow_Loaded;
+        SourceInitialized += MainWindow_SourceInitialized;
+        Closing += MainWindow_Closing;
+    }
+
+    public void PrepareHiddenStart()
+    {
+        _isInitializing = false;
+        new WindowInteropHelper(this).EnsureHandle();
+        Hide();
+        _ = SyncAutoStartPathAsync();
+
+        _trayIcon?.ShowBalloonTip(
+            2500,
+            "应用隐私锁已在后台保护中",
+            _configService.WasRecoveredFromRegistryBackup
+                ? "检测到配置目录曾被删除，已自动从安全备份恢复密码与受保护列表。"
+                : "受保护软件已进入隐私锁定状态，双击托盘图标可验证进入设置。",
+            _configService.WasRecoveredFromRegistryBackup ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
+    }
+
+    /// <summary>
+    /// 响应系统关机/注销事件，立即和平退出并清理看门狗与窗口状态，绝不阻止 Windows 关机。
+    /// </summary>
+    public void HandleSystemSessionEnding()
+    {
+        if (_forceExit)
+            return;
+
+        _auditLogService.Record(AuditLevel.Info, "系统关机", "检测到系统关机或注销，程序自动和平退出");
+        ForceShutdownAuthorized();
+    }
+
+    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        _isInitializing = false;
+        RefreshUIState();
+
+        var (available, statusText) = await _helloService.CheckAvailabilityAsync();
+        HelloStatusText.Text = statusText;
+        HelloStatusText.Foreground = available
+            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153))
+            : new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+
+        await SyncAutoStartPathAsync();
+
+        if (_configService.WasRecoveredFromRegistryBackup)
+        {
+            LogStatusText.Text = "告警：检测到本地配置目录曾被异常删除，已自动从注册表备份恢复密码和保护列表（详情见安全日志）";
+        }
+        else if (!available && !_configService.HasPassword())
+        {
+            LogStatusText.Text = "提示：Windows Hello 当前不可用，建议前往「锁定与验证」设置独立密码";
+        }
+    }
+
+    private async Task SyncAutoStartPathAsync()
+    {
+        var (actualAutoStart, syncMsg) = await Task.Run(AutoStartService.VerifyAndSyncCurrentPath);
+        if (StartWithWindowsCheckBox.IsChecked != actualAutoStart)
+        {
+            _isInitializing = true;
+            _configService.Config.StartWithWindows = actualAutoStart;
+            StartWithWindowsCheckBox.IsChecked = actualAutoStart;
+            _isInitializing = false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(syncMsg))
+        {
+            _auditLogService.Record(AuditLevel.Info, "开机自启", syncMsg);
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {syncMsg}";
+        }
+    }
+
+    private void MainWindow_SourceInitialized(object? sender, EventArgs e)
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        Win32.EnableDarkTitleBar(hwnd);
+        _hwndSource = HwndSource.FromHwnd(hwnd);
+        _hwndSource?.AddHook(WndProc);
+
+        RegisterConfiguredHotkey(showFailureLog: true);
+    }
+
+    private bool RegisterConfiguredHotkey(bool showFailureLog)
+    {
+        if (_hwndSource == null)
+            return false;
+
+        IntPtr hwnd = _hwndSource.Handle;
+        Win32.UnregisterHotKey(hwnd, HOTKEY_LOCK_ALL_ID);
+
+        uint mods = _configService.Config.LockHotkeyModifiers;
+        uint vk = _configService.Config.LockHotkeyVirtualKey;
+        if (mods == 0 || vk == 0)
+        {
+            mods = Win32.MOD_CONTROL | Win32.MOD_ALT;
+            vk = Win32.VK_L;
+            _configService.Config.LockHotkeyModifiers = mods;
+            _configService.Config.LockHotkeyVirtualKey = vk;
+            _configService.Config.LockHotkeyDisplay = "Ctrl + Alt + L";
+        }
+
+        bool registered = Win32.RegisterHotKey(hwnd, HOTKEY_LOCK_ALL_ID, mods | Win32.MOD_NOREPEAT, vk);
+        UpdateHotkeyDisplayUI();
+
+        if (!registered && showFailureLog)
+        {
+            LogStatusText.Text = $"提示：全局快捷键 {_configService.Config.LockHotkeyDisplay} 可能被其他软件占用，可在「锁定与验证」中自定义";
+        }
+        return registered;
+    }
+
+    private void UpdateHotkeyDisplayUI()
+    {
+        string display = string.IsNullOrWhiteSpace(_configService.Config.LockHotkeyDisplay)
+            ? "Ctrl + Alt + L"
+            : _configService.Config.LockHotkeyDisplay;
+
+        SidebarHotkeyText.Text = $"快捷键：{display}";
+        if (!HotkeyRecorderBox.IsFocused)
+        {
+            HotkeyRecorderBox.Text = display;
+        }
+        if (_trayLockAllItem != null)
+        {
+            _trayLockAllItem.Text = $"一键全部锁定  ({display})";
+        }
+    }
+
+    private void AutoHideMainWindowIfProtected()
+    {
+        if (IsVisible && (_configService.Config.RequireAuthForSettings || _configService.Config.EnableSelfProtection))
+        {
+            Hide();
+        }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == Win32.WM_HOTKEY && wParam.ToInt32() == HOTKEY_LOCK_ALL_ID)
+        {
+            _guardService.LockAllApps($"快捷键 {_configService.Config.LockHotkeyDisplay} 触发：已锁定全部受保护应用");
+            AutoHideMainWindowIfProtected();
+            handled = true;
+        }
+        else if (msg == Win32.WM_ENDSESSION && wParam != IntPtr.Zero)
+        {
+            HandleSystemSessionEnding();
+        }
+        return IntPtr.Zero;
+    }
+
+    private void NavTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (AppsPage == null || SettingsPage == null || SecurityPage == null || AuditPage == null)
+            return;
+
+        // Toggle Hidden <-> Visible (instead of Collapsed) so all 4 pages stay measured/arranged with 0ms reflow & 0 flicker
+        AppsPage.Visibility = NavApps.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
+        SettingsPage.Visibility = NavSettings.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
+        SecurityPage.Visibility = NavSecurity.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
+        AuditPage.Visibility = NavAudit.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
+    }
+
+    private void UpdatePrivilegeUI()
+    {
+        bool isAdmin = ProcessProtectionService.IsElevated();
+        if (isAdmin)
+        {
+            PrivilegeBadgeText.Text = "管理员权限";
+            PrivilegeBadgeText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
+            PrivilegeBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(12, 41, 32));
+            ElevateButton.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            PrivilegeBadgeText.Text = "普通权限";
+            PrivilegeBadgeText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+            PrivilegeBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 29, 11));
+            ElevateButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void LoadSettingsToUI()
+    {
+        var cfg = _configService.Config;
+        MinimizeModeRadio.IsChecked = cfg.LockMode == LockMode.MinimizeIntercept;
+        OverlayModeRadio.IsChecked = cfg.LockMode == LockMode.BlurOverlay;
+        EnableHelloCheckBox.IsChecked = cfg.EnableWindowsHello;
+        AutoHelloCheckBox.IsChecked = cfg.AutoTriggerWindowsHello;
+        RelockMinimizeCheckBox.IsChecked = cfg.RelockOnMinimize;
+        RelockSessionCheckBox.IsChecked = cfg.RelockOnSessionLock;
+        MinimizeToTrayCheckBox.IsChecked = cfg.MinimizeToTrayOnClose;
+
+        StartWithWindowsCheckBox.IsChecked = cfg.StartWithWindows;
+
+        EnableSelfProtectCheckBox.IsChecked = cfg.EnableSelfProtection;
+        EnableWatchdogCheckBox.IsChecked = cfg.EnableWatchdogGuard;
+        RequireAuthStartupCheckBox.IsChecked = cfg.RequireAuthOnStartup;
+        RequireAuthSettingsCheckBox.IsChecked = cfg.RequireAuthForSettings;
+        ProtectTaskMgrCheckBox.IsChecked = cfg.ProtectTaskManager;
+        EnableDaclHardeningCheckBox.IsChecked = cfg.EnableProcessDaclHardening;
+
+        SelectRelockComboValue(cfg.AutoRelockSeconds);
+        UpdatePasswordButtonLabel();
+        UpdateHotkeyDisplayUI();
+        UpdateSelfProtectSubControls();
+    }
+
+    private void UpdateSelfProtectSubControls()
+    {
+        bool selfProtectOn = _configService.Config.EnableSelfProtection;
+        EnableWatchdogCheckBox.IsEnabled = selfProtectOn;
+        EnableDaclHardeningCheckBox.IsEnabled = selfProtectOn;
+    }
+
+    private void SelectRelockComboValue(int seconds)
+    {
+        foreach (ComboBoxItem item in AutoRelockCombo.Items)
+        {
+            if (int.TryParse(item.Tag?.ToString(), out int val) && val == seconds)
+            {
+                AutoRelockCombo.SelectedItem = item;
+                return;
+            }
+        }
+        AutoRelockCombo.SelectedIndex = 3;
+    }
+
+    private void UpdatePasswordButtonLabel()
+    {
+        PasswordButtonLabel.Text = _configService.HasPassword()
+            ? "修改独立密码（已设置）"
+            : "设置独立密码（未设置）";
+        RecoveryKeyButtonLabel.Text = _configService.HasRecoveryKey()
+            ? "重置应急恢复密钥（已配置）"
+            : "生成应急恢复密钥";
+    }
+
+    private void RefreshUIState()
+    {
+        EmptyStatePanel.Visibility = _appsCollection.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        int total = _appsCollection.Count;
+        int lockedCount = _appsCollection.Count(a => a.IsEnabled && !a.IsUnlocked);
+        AppsSummaryBadgeText.Text = total == 0 ? "共 0 个" : $"共 {total} 个 · {lockedCount} 个已锁定";
+
+        bool enabled = _configService.Config.ProtectionEnabled;
+        ToggleProtectionLabel.Text = enabled ? "暂停保护" : "恢复保护";
+        ToggleProtectionIcon.Data = (Geometry)FindResource(enabled ? "IconPause" : "IconPlay");
+
+        var activeBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
+        var pausedBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+
+        GuardStateText.Text = enabled ? "保护运行中" : "已暂停保护";
+        GuardStateText.Foreground = enabled ? activeBrush : pausedBrush;
+        GuardStatusDot.Fill = enabled ? activeBrush : pausedBrush;
+
+        if (_trayIcon != null)
+        {
+            _trayIcon.Icon = enabled ? (_trayActiveIcon ?? SystemIcons.Shield) : (_trayPausedIcon ?? SystemIcons.Shield);
+            _trayIcon.Text = enabled
+                ? "应用界面隐私锁 - 保护运行中"
+                : "应用界面隐私锁 - 已暂停";
+        }
+
+        if (_trayStatusItem != null)
+        {
+            _trayStatusItem.Text = enabled ? "● 隐私保护运行中" : "● 隐私保护已暂停";
+        }
+        if (_trayToggleItem != null)
+        {
+            _trayToggleItem.Text = enabled ? "暂停保护" : "恢复保护";
+        }
+    }
+
+    private void InitializeTrayIcon()
+    {
+        _trayActiveIcon = AppIconService.LoadEmbeddedTrayIcon(active: true);
+        _trayPausedIcon = AppIconService.LoadEmbeddedTrayIcon(active: false);
+
+        bool enabled = _configService.Config.ProtectionEnabled;
+        _trayIcon = new Forms.NotifyIcon
+        {
+            Icon = enabled ? _trayActiveIcon : _trayPausedIcon,
+            Text = enabled ? "应用界面隐私锁 - 保护运行中" : "应用界面隐私锁 - 已暂停",
+            Visible = true
+        };
+
+        var menu = new Forms.ContextMenuStrip
+        {
+            Renderer = new DarkTrayMenuRenderer(),
+            ShowImageMargin = false,
+            Font = new Font("Microsoft YaHei UI", 9.5f),
+            Padding = new Forms.Padding(2, 4, 2, 4)
+        };
+
+        _trayStatusItem = new Forms.ToolStripMenuItem(enabled ? "● 隐私保护运行中" : "● 隐私保护已暂停")
+        {
+            Enabled = false
+        };
+        menu.Items.Add(_trayStatusItem);
+        menu.Items.Add(new Forms.ToolStripSeparator());
+
+        menu.Items.Add("打开主界面", null, (_, _) => Dispatcher.BeginInvoke(() => ShowMainWindowFromTray()));
+
+        string hkDisplay = string.IsNullOrWhiteSpace(_configService.Config.LockHotkeyDisplay)
+            ? "Ctrl + Alt + L"
+            : _configService.Config.LockHotkeyDisplay;
+        _trayLockAllItem = new Forms.ToolStripMenuItem($"一键全部锁定  ({hkDisplay})", null, (_, _) =>
+            Dispatcher.BeginInvoke(() => _guardService.LockAllApps("托盘菜单触发：已锁定全部应用")));
+        menu.Items.Add(_trayLockAllItem);
+
+        _trayToggleItem = new Forms.ToolStripMenuItem(enabled ? "暂停保护" : "恢复保护", null, (_, _) =>
+            Dispatcher.BeginInvoke(() => ToggleProtectionButton_Click(this, new RoutedEventArgs())));
+        menu.Items.Add(_trayToggleItem);
+
+        menu.Items.Add(new Forms.ToolStripSeparator());
+
+        var exitItem = new Forms.ToolStripMenuItem("完全退出", null, (_, _) => Dispatcher.BeginInvoke(RequestAuthorizedShutdown))
+        {
+            Tag = "danger"
+        };
+        menu.Items.Add(exitItem);
+
+        _trayIcon.ContextMenuStrip = menu;
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(() => ShowMainWindowFromTray());
+    }
+
+    private Task<bool> VerifyProtectedActionAsync(string title, string reason)
+    {
+        if (!_configService.Config.EnableSelfProtection)
+            return Task.FromResult(true);
+
+        return PromptIdentityVerificationAsync(title, reason);
+    }
+
+    private async Task<bool> PromptIdentityVerificationAsync(string title, string reason)
+    {
+        if (_isPromptingAuth)
+            return false;
+
+        if (!_configService.HasPassword() && !_configService.Config.EnableWindowsHello)
+            return true;
+
+        _isPromptingAuth = true;
+        try
+        {
+            IntPtr ownerHwnd = IsVisible ? new WindowInteropHelper(this).Handle : IntPtr.Zero;
+            return await _guardService.PromptReusableUnlockAsync(title, reason, ownerHwnd);
+        }
+        finally
+        {
+            _isPromptingAuth = false;
+        }
+    }
+
+    public async void ShowMainWindowFromTray(bool requireAuthOverride = false)
+    {
+        bool isHiddenOrMin = !IsVisible || WindowState == WindowState.Minimized;
+        bool needAuth = isHiddenOrMin &&
+            (_configService.Config.RequireAuthForSettings ||
+             (requireAuthOverride && _configService.Config.RequireAuthOnStartup));
+
+        if (needAuth)
+        {
+            if (!await PromptIdentityVerificationAsync("应用隐私锁主界面", "打开应用界面隐私锁需要验证身份"))
+            {
+                _auditLogService.Record(AuditLevel.Warn, "访问拦截", "尝试打开主设置界面但未通过身份验证");
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已阻止未授权访问主界面";
+                return;
+            }
+        }
+
+        Show();
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        Win32.ForceForegroundWindow(hwnd);
+        Activate();
+    }
+
+    private async void RequestAuthorizedShutdown()
+    {
+        if (_configService.Config.EnableSelfProtection)
+        {
+            if (!await PromptIdentityVerificationAsync("退出应用隐私锁", "完全退出程序并停止所有保护需要验证身份"))
+            {
+                _auditLogService.Record(AuditLevel.Warn, "退出拦截", "有人尝试从托盘完全退出程序但未通过身份验证");
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已拦截未授权的退出操作";
+                return;
+            }
+        }
+
+        _auditLogService.Record(AuditLevel.Info, "程序退出", "已通过身份验证正常退出应用隐私锁");
+        ForceShutdownAuthorized();
+    }
+
+    private void ForceShutdownAuthorized()
+    {
+        _watchdogService.StopWatchdogAuthorized();
+        ProcessProtectionService.DisableDaclProtection();
+        _forceExit = true;
+        Close();
+    }
+
+    private void MainWindow_Closing(object? sender, CancelEventArgs e)
+    {
+        if (!_forceExit && (_configService.Config.MinimizeToTrayOnClose || _configService.Config.EnableSelfProtection))
+        {
+            e.Cancel = true;
+            Hide();
+            _trayIcon?.ShowBalloonTip(
+                2000,
+                "应用界面隐私锁仍在后台运行",
+                _configService.Config.EnableSelfProtection
+                    ? "已开启自我保护：如需退出请在托盘右键「完全退出」并验证身份。"
+                    : "点击托盘图标可重新打开界面，右键可退出程序。",
+                Forms.ToolTipIcon.Info);
+            return;
+        }
+
+        if (_hwndSource != null)
+        {
+            Win32.UnregisterHotKey(_hwndSource.Handle, HOTKEY_LOCK_ALL_ID);
+            _hwndSource.RemoveHook(WndProc);
+        }
+
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+        }
+        _trayActiveIcon?.Dispose();
+        _trayPausedIcon?.Dispose();
+
+        _guardService.Dispose();
+        _watchdogService.Dispose();
+        ProcessProtectionService.DisableDaclProtection();
+        System.Windows.Application.Current.Shutdown();
+    }
+
+    private void OnAuditEntryAdded(AuditLogEntry entry)
+    {
+        bool onlyAlerts = OnlyAlertsCheckBox.IsChecked == true;
+        if (onlyAlerts && entry.Level == AuditLevel.Info)
+            return;
+
+        _auditCollection.Insert(0, entry);
+        if (_auditCollection.Count > 500)
+        {
+            _auditCollection.RemoveAt(_auditCollection.Count - 1);
+        }
+        AuditCountText.Text = $"共 {_auditCollection.Count} 条记录（最多保留最近 500 条）";
+    }
+
+    private void RefreshAuditLogs()
+    {
+        if (AuditLogListView == null) return;
+        bool onlyAlerts = OnlyAlertsCheckBox.IsChecked == true;
+        var list = _auditLogService.GetEntriesNewestFirst(onlyAlerts);
+        _auditCollection.Clear();
+        foreach (var item in list)
+        {
+            _auditCollection.Add(item);
+        }
+        AuditCountText.Text = $"共 {_auditCollection.Count} 条记录（最多保留最近 500 条）";
+    }
+
+    private void AuditFilterChanged(object sender, RoutedEventArgs e) => RefreshAuditLogs();
+
+    private void RefreshAuditButton_Click(object sender, RoutedEventArgs e) => RefreshAuditLogs();
+
+    private async void ClearAuditButton_Click(object sender, RoutedEventArgs e)
+    {
+        var confirm = System.Windows.MessageBox.Show(
+            this,
+            "确定要清空历史安全审计日志吗？",
+            "清空安全日志",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+
+        if (confirm != MessageBoxResult.Yes)
+            return;
+
+        if (!await PromptIdentityVerificationAsync("清空安全日志", "清空历史安全审计日志需要验证身份"))
+            return;
+
+        _auditLogService.ClearAll();
+        RefreshAuditLogs();
+    }
+
+    private void AddRunningAppButton_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new AppPickerWindow(_catalogService) { Owner = this };
+        if (picker.ShowDialog() == true)
+        {
+            int addedCount = 0;
+            foreach (var selected in picker.SelectedApps)
+            {
+                if (AddProtectedApp(selected.DisplayName, selected.ProcessName, selected.ExecutablePath, showBlockWarning: true))
+                {
+                    addedCount++;
+                }
+            }
+
+            if (addedCount > 0)
+            {
+                _configService.Save();
+                RefreshUIState();
+                EnsureAuthConfiguredHint();
+                _guardService.EnforceCurrentWindows();
+            }
+        }
+    }
+
+    private void BrowseExeButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择要保护的软件可执行文件 (.exe)",
+            Filter = "应用程序 (*.exe)|*.exe",
+            Multiselect = true
+        };
+
+        if (dialog.ShowDialog(this) == true)
+        {
+            int addedCount = 0;
+            foreach (string file in dialog.FileNames)
+            {
+                string procName = Path.GetFileNameWithoutExtension(file);
+                string displayName = ProcessCatalogService.GetFriendlyName(file, procName);
+                if (AddProtectedApp(displayName, procName, file, showBlockWarning: true))
+                {
+                    addedCount++;
+                }
+            }
+
+            if (addedCount > 0)
+            {
+                _configService.Save();
+                RefreshUIState();
+                EnsureAuthConfiguredHint();
+                _guardService.EnforceCurrentWindows();
+            }
+        }
+    }
+
+    private bool AddProtectedApp(string displayName, string processName, string exePath, bool showBlockWarning = false)
+    {
+        if (string.IsNullOrWhiteSpace(processName) || CriticalSystemProcesses.Contains(processName))
+        {
+            if (showBlockWarning)
+            {
+                System.Windows.MessageBox.Show(
+                    this,
+                    $"为防止误锁系统桌面或核心组件，不允许添加「{processName}.exe」到受保护列表。",
+                    "安全防呆提示",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+            return false;
+        }
+
+        var newItem = new ProtectedAppItem
+        {
+            DisplayName = string.IsNullOrWhiteSpace(displayName) ? processName : displayName,
+            ProcessName = processName,
+            ExecutablePath = exePath,
+            IsEnabled = true,
+            IsUnlocked = false
+        };
+
+        bool exists = _appsCollection.Any(a =>
+            string.Equals(a.NormalizedKey, newItem.NormalizedKey, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a.ProcessName, newItem.ProcessName, StringComparison.OrdinalIgnoreCase));
+
+        if (exists)
+            return false;
+
+        _configService.Config.ProtectedApps.Add(newItem);
+        _appsCollection.Add(newItem);
+        _auditLogService.Record(AuditLevel.Info, "保护列表", $"已添加受保护应用：{newItem.DisplayName} ({newItem.ProcessName}.exe)");
+        LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已添加受保护应用：{newItem.DisplayName} ({newItem.ProcessName}.exe)";
+        return true;
+    }
+
+    private void EnsureAuthConfiguredHint()
+    {
+        if (!_configService.Config.EnableWindowsHello && !_configService.HasPassword())
+        {
+            System.Windows.MessageBox.Show(
+                this,
+                "您尚未启用 Windows Hello 且未设置独立密码，请先前往「锁定与验证」设置独立密码以确保可以解锁。",
+                "安全提示",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+    }
+
+    private void LockAllButton_Click(object sender, RoutedEventArgs e)
+    {
+        _guardService.LockAllApps("手动触发：已锁定全部受保护应用");
+    }
+
+    private async void ToggleProtectionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_configService.Config.ProtectionEnabled &&
+            !await VerifyProtectedActionAsync("暂停全局保护", "暂停所有应用的隐私保护需要验证身份"))
+        {
+            _auditLogService.Record(AuditLevel.Warn, "安全拦截", "尝试暂停全局保护但未通过身份验证");
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已取消暂停保护";
+            return;
+        }
+
+        _configService.Config.ProtectionEnabled = !_configService.Config.ProtectionEnabled;
+        _configService.Save();
+        _auditLogService.Record(
+            AuditLevel.Info,
+            "保护状态",
+            _configService.Config.ProtectionEnabled ? "已恢复全局隐私保护" : "已暂停全局隐私保护");
+        _guardService.RefreshProtectionMode();
+        RefreshUIState();
+    }
+
+    private async void AppEnabledCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.CheckBox cb && cb.DataContext is ProtectedAppItem app)
+        {
+            if (!app.IsEnabled && !await VerifyProtectedActionAsync($"停用「{app.DisplayName}」保护", $"关闭对「{app.DisplayName}」的锁定保护需要验证身份"))
+            {
+                app.IsEnabled = true;
+                _auditLogService.Record(AuditLevel.Warn, "安全拦截", $"尝试停用「{app.DisplayName}」保护但未通过身份验证");
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已取消停用 {app.DisplayName} 保护";
+                return;
+            }
+        }
+
+        _configService.Save();
+        _guardService.RefreshProtectionMode();
+    }
+
+    private async void EditAppPolicyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: ProtectedAppItem app })
+            return;
+
+        if (!await VerifyProtectedActionAsync($"编辑「{app.DisplayName}」策略", $"修改「{app.DisplayName}」的独立锁定设置需要验证身份"))
+            return;
+
+        var dialog = new AppPolicyWindow(app) { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            app.CustomLockMode = dialog.SelectedLockMode;
+            app.CustomAutoRelockSeconds = dialog.SelectedAutoRelockSeconds;
+            app.CustomRelockOnMinimize = dialog.SelectedRelockOnMinimize;
+            app.NotifyPolicyChanged();
+
+            _configService.Save();
+            _guardService.RefreshProtectionMode();
+            _auditLogService.Record(AuditLevel.Info, "单应用策略", $"已更新「{app.DisplayName}」锁定策略：{app.PolicySummaryText}");
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已更新「{app.DisplayName}」策略：{app.PolicySummaryText}";
+        }
+    }
+
+    private void LockSingleAppButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: ProtectedAppItem app })
+        {
+            app.IsEnabled = true;
+            _configService.Save();
+            _guardService.LockApp(app);
+        }
+    }
+
+    private async void RemoveAppButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: ProtectedAppItem app })
+        {
+            if (!await VerifyProtectedActionAsync($"移除「{app.DisplayName}」", $"从保护列表移除「{app.DisplayName}」需要验证身份"))
+            {
+                _auditLogService.Record(AuditLevel.Warn, "安全拦截", $"尝试移除「{app.DisplayName}」但未通过身份验证");
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已取消移除 {app.DisplayName}";
+                return;
+            }
+
+            app.IsEnabled = false;
+            _guardService.RefreshProtectionMode();
+            _configService.Config.ProtectedApps.Remove(app);
+            _appsCollection.Remove(app);
+            _configService.Save();
+            RefreshUIState();
+            _auditLogService.Record(AuditLevel.Info, "保护列表", $"已移除受保护应用：{app.DisplayName}");
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已移除受保护应用：{app.DisplayName}";
+        }
+    }
+
+    private void LockModeRadio_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        _configService.Config.LockMode = MinimizeModeRadio.IsChecked == true
+            ? LockMode.MinimizeIntercept
+            : LockMode.BlurOverlay;
+        _configService.Save();
+        _guardService.RefreshProtectionMode();
+    }
+
+    private async void SettingCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        // Prevent disabling the ONLY remaining authentication method
+        if (sender == EnableHelloCheckBox &&
+            EnableHelloCheckBox.IsChecked != true &&
+            !_configService.HasPassword())
+        {
+            EnableHelloCheckBox.IsChecked = true;
+            System.Windows.MessageBox.Show(
+                this,
+                "至少需要保留一种解锁方式。请先设置独立密码，再关闭 Windows Hello。",
+                "安全提示",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        if (sender == MinimizeToTrayCheckBox &&
+            MinimizeToTrayCheckBox.IsChecked != true &&
+            _configService.Config.EnableSelfProtection)
+        {
+            MinimizeToTrayCheckBox.IsChecked = true;
+            System.Windows.MessageBox.Show(
+                this,
+                "自我保护开启期间，关闭主窗口将强制隐藏到系统托盘。如需直接关闭，请先关闭自我保护。",
+                "自我保护",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        // Require auth when weakening core relock protections while self-protection is ON
+        if (sender == RelockMinimizeCheckBox && RelockMinimizeCheckBox.IsChecked != true &&
+            !await VerifyProtectedActionAsync("关闭隐藏重锁", "关闭「最小化/隐藏托盘后自动重锁」需要验证身份"))
+        {
+            RelockMinimizeCheckBox.IsChecked = true;
+            return;
+        }
+
+        if (sender == RelockSessionCheckBox && RelockSessionCheckBox.IsChecked != true &&
+            !await VerifyProtectedActionAsync("关闭锁屏联动", "关闭「系统锁屏 (Win+L) 自动锁定」需要验证身份"))
+        {
+            RelockSessionCheckBox.IsChecked = true;
+            return;
+        }
+
+        _configService.Config.EnableWindowsHello = EnableHelloCheckBox.IsChecked == true;
+        _configService.Config.AutoTriggerWindowsHello = AutoHelloCheckBox.IsChecked == true;
+        _configService.Config.RelockOnMinimize = RelockMinimizeCheckBox.IsChecked == true;
+        _configService.Config.RelockOnSessionLock = RelockSessionCheckBox.IsChecked == true;
+        _configService.Config.MinimizeToTrayOnClose = MinimizeToTrayCheckBox.IsChecked == true;
+        _configService.Save();
+    }
+
+    private async void StartWithWindowsCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        bool turningOn = StartWithWindowsCheckBox.IsChecked == true;
+        if (!turningOn && !await VerifyProtectedActionAsync("关闭开机自启", "取消开机自动启动需要验证身份"))
+        {
+            StartWithWindowsCheckBox.IsChecked = true;
+            return;
+        }
+
+        if (AutoStartService.SetEnabled(turningOn, out string msg))
+        {
+            _configService.Config.StartWithWindows = turningOn;
+            _configService.Save();
+            _auditLogService.Record(AuditLevel.Info, "开机自启", msg);
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+        }
+        else
+        {
+            StartWithWindowsCheckBox.IsChecked = !turningOn;
+            System.Windows.MessageBox.Show(this, msg, "开机自启", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void EnableSelfProtectCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        bool turningOn = EnableSelfProtectCheckBox.IsChecked == true;
+        if (turningOn)
+        {
+            if (!_configService.HasPassword())
+            {
+                var res = System.Windows.MessageBox.Show(
+                    this,
+                    "开启自我保护前，必须先设置一个独立备用密码（防止 Windows Hello 异常时无法退出程序）。是否现在设置？",
+                    "设置独立密码",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Information);
+
+                if (res != MessageBoxResult.Yes)
+                {
+                    EnableSelfProtectCheckBox.IsChecked = false;
+                    return;
+                }
+
+                var pwdWindow = new SetPasswordWindow(_configService, _auditLogService) { Owner = this };
+                if (pwdWindow.ShowDialog() != true || !_configService.HasPassword())
+                {
+                    EnableSelfProtectCheckBox.IsChecked = false;
+                    return;
+                }
+                if (!_configService.HasRecoveryKey())
+                {
+                    string key = _configService.GenerateAndStoreRecoveryKey();
+                    _auditLogService.Record(AuditLevel.Info, "安全配置", "开启自我保护设密后已自动生成应急恢复密钥");
+                    new RecoveryKeyWindow(key) { Owner = this }.ShowDialog();
+                }
+                UpdatePasswordButtonLabel();
+            }
+
+            _configService.Config.EnableSelfProtection = true;
+            _configService.Config.MinimizeToTrayOnClose = true;
+            _configService.Config.RequireAuthForSettings = true;
+            MinimizeToTrayCheckBox.IsChecked = true;
+            RequireAuthSettingsCheckBox.IsChecked = true;
+            _configService.Save();
+
+            if (_configService.Config.EnableProcessDaclHardening)
+            {
+                ProcessProtectionService.EnableDaclProtection(out _);
+            }
+            if (_configService.Config.EnableWatchdogGuard)
+            {
+                _watchdogService.SetEnabled(true, _configService.Config.EnableProcessDaclHardening);
+            }
+
+            UpdateSelfProtectSubControls();
+            _auditLogService.Record(AuditLevel.Info, "自我保护", "已开启软件自我保护（操作全链路鉴权 + 看门狗）");
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 自我保护已开启（低误报默认模式）：右键退出/暂停/移除均需验证";
+        }
+        else
+        {
+            if (!await PromptIdentityVerificationAsync("关闭自我保护", "关闭软件自我保护功能需要验证身份"))
+            {
+                EnableSelfProtectCheckBox.IsChecked = true;
+                _auditLogService.Record(AuditLevel.Warn, "安全拦截", "尝试关闭自我保护但未通过身份验证");
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已取消关闭自我保护";
+                return;
+            }
+
+            _configService.Config.EnableSelfProtection = false;
+            _configService.Save();
+
+            _watchdogService.StopWatchdogAuthorized();
+            ProcessProtectionService.DisableDaclProtection();
+
+            UpdateSelfProtectSubControls();
+            _auditLogService.Record(AuditLevel.Warn, "自我保护", "已通过身份验证关闭软件自我保护");
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 自我保护已关闭";
+        }
+    }
+
+    private async void EnableDaclHardeningCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        bool turningOn = EnableDaclHardeningCheckBox.IsChecked == true;
+        if (!turningOn && !await VerifyProtectedActionAsync("关闭进程 DACL 防结束", "取消高级进程防结束保护需要验证身份"))
+        {
+            EnableDaclHardeningCheckBox.IsChecked = true;
+            return;
+        }
+
+        if (turningOn)
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                this,
+                "「进程 DACL 防结束」会拒绝外部程序终止本进程，防强杀能力更强，但部分杀毒软件（如 360/火绒）可能对未签名程序的此行为弹提醒。\n确定启用吗？",
+                "高级防护提示",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+
+            if (confirm != MessageBoxResult.Yes)
+            {
+                EnableDaclHardeningCheckBox.IsChecked = false;
+                return;
+            }
+        }
+
+        _configService.Config.EnableProcessDaclHardening = turningOn;
+        _configService.Save();
+
+        if (_configService.Config.EnableSelfProtection)
+        {
+            if (turningOn)
+            {
+                ProcessProtectionService.EnableDaclProtection(out string msg);
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            }
+            else
+            {
+                ProcessProtectionService.DisableDaclProtection();
+                LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已关闭进程 DACL 防结束";
+            }
+
+            if (_configService.Config.EnableWatchdogGuard)
+            {
+                _watchdogService.SetEnabled(true, turningOn);
+            }
+        }
+
+        _auditLogService.Record(AuditLevel.Info, "高级防护", turningOn ? "已手动启用进程 DACL 防结束" : "已关闭进程 DACL 防结束");
+    }
+
+    private async void WatchdogCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        bool turningOn = EnableWatchdogCheckBox.IsChecked == true;
+        if (!turningOn && !await VerifyProtectedActionAsync("关闭双进程守护", "关闭看门狗守护进程需要验证身份"))
+        {
+            EnableWatchdogCheckBox.IsChecked = true;
+            return;
+        }
+
+        _configService.Config.EnableWatchdogGuard = turningOn;
+        _configService.Save();
+
+        if (_configService.Config.EnableSelfProtection)
+        {
+            _watchdogService.SetEnabled(turningOn, _configService.Config.EnableProcessDaclHardening);
+        }
+
+        _auditLogService.Record(AuditLevel.Info, "看门狗守护", turningOn ? "已启用双进程看门狗" : "已停用双进程看门狗");
+        LogStatusText.Text = turningOn
+            ? $"[{DateTime.Now:HH:mm:ss}] 双进程看门狗守护已启用"
+            : $"[{DateTime.Now:HH:mm:ss}] 双进程看门狗守护已停用";
+    }
+
+    private async void RequireAuthStartupCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        bool turningOn = RequireAuthStartupCheckBox.IsChecked == true;
+        if (!turningOn && !await PromptIdentityVerificationAsync("关闭启动验证", "取消启动本程序时的密码验证需要验证身份"))
+        {
+            RequireAuthStartupCheckBox.IsChecked = true;
+            return;
+        }
+
+        _configService.Config.RequireAuthOnStartup = turningOn;
+        _configService.Save();
+        _auditLogService.Record(AuditLevel.Warn, "安全配置", turningOn ? "已开启启动验证" : "已关闭启动验证");
+    }
+
+    private async void RequireAuthSettingsCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        bool turningOn = RequireAuthSettingsCheckBox.IsChecked == true;
+        if (!turningOn && !await VerifyProtectedActionAsync("关闭主界面验证", "取消打开主界面时的身份验证需要验证身份"))
+        {
+            RequireAuthSettingsCheckBox.IsChecked = true;
+            return;
+        }
+
+        _configService.Config.RequireAuthForSettings = turningOn;
+        _configService.Save();
+    }
+
+    private async void ProtectTaskMgrCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        bool turningOn = ProtectTaskMgrCheckBox.IsChecked == true;
+        if (!turningOn && !await VerifyProtectedActionAsync("关闭任务管理器保护", "取消任务管理器锁定保护需要验证身份"))
+        {
+            ProtectTaskMgrCheckBox.IsChecked = true;
+            return;
+        }
+
+        if (turningOn && !ProcessProtectionService.IsElevated())
+        {
+            System.Windows.MessageBox.Show(
+                this,
+                "已勾选「锁定任务管理器」，但 Windows 任务管理器默认以管理员权限运行。\n请点击下方「以管理员身份重启」按钮，以获得拦截任务管理器窗口的权限。",
+                "权限提示",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+
+        _configService.Config.ProtectTaskManager = turningOn;
+        _configService.Save();
+        _guardService.RefreshProtectionMode();
+    }
+
+    private async void ElevateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if ((_configService.Config.EnableSelfProtection || _configService.Config.RequireAuthOnStartup) &&
+            !await PromptIdentityVerificationAsync("以管理员身份重启", "切换管理员权限重启程序需要验证身份"))
+        {
+            return;
+        }
+
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+            return;
+
+        try
+        {
+            _watchdogService.StopWatchdogAuthorized();
+            ProcessProtectionService.DisableDaclProtection();
+
+            string token = _configService.CreateOneTimeRestartToken();
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = $"{App.RestartTokenArg} {token}",
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+
+            _forceExit = true;
+            Close();
+        }
+        catch (Win32Exception)
+        {
+            if (_configService.Config.EnableSelfProtection)
+            {
+                if (_configService.Config.EnableProcessDaclHardening)
+                {
+                    ProcessProtectionService.EnableDaclProtection(out _);
+                }
+                if (_configService.Config.EnableWatchdogGuard)
+                {
+                    _watchdogService.SetEnabled(true, _configService.Config.EnableProcessDaclHardening);
+                }
+            }
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已取消管理员权限提升";
+        }
+    }
+
+    private async void AutoRelockCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+
+        if (AutoRelockCombo.SelectedItem is ComboBoxItem item &&
+            int.TryParse(item.Tag?.ToString(), out int seconds))
+        {
+            if (seconds == 0 && _configService.Config.AutoRelockSeconds > 0 &&
+                !await VerifyProtectedActionAsync("关闭超时自动重锁", "将全局超时重锁改为「不按时间重锁」需要验证身份"))
+            {
+                _isInitializing = true;
+                SelectRelockComboValue(_configService.Config.AutoRelockSeconds);
+                _isInitializing = false;
+                return;
+            }
+
+            _configService.Config.AutoRelockSeconds = seconds;
+            _configService.Save();
+        }
+    }
+
+    private void PasswordButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool hadRecovery = _configService.HasRecoveryKey();
+        var pwdWindow = new SetPasswordWindow(_configService, _auditLogService) { Owner = this };
+        if (pwdWindow.ShowDialog() == true)
+        {
+            if (!hadRecovery)
+            {
+                string key = _configService.GenerateAndStoreRecoveryKey();
+                _auditLogService.Record(AuditLevel.Info, "安全配置", "设置密码后已自动生成应急恢复密钥");
+                new RecoveryKeyWindow(key) { Owner = this }.ShowDialog();
+            }
+            UpdatePasswordButtonLabel();
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 独立解锁密码已更新";
+        }
+    }
+
+    private async void RecoveryKeyButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_configService.HasPassword())
+        {
+            System.Windows.MessageBox.Show(
+                this,
+                "请先设置独立解锁密码，再生成应急恢复密钥。",
+                "应急恢复密钥",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        if (!await PromptIdentityVerificationAsync("生成应急恢复密钥", "生成或重置应急恢复密钥需要验证身份"))
+            return;
+
+        string key = _configService.GenerateAndStoreRecoveryKey();
+        UpdatePasswordButtonLabel();
+        _auditLogService.Record(AuditLevel.Warn, "安全配置", "已生成新的应急恢复密钥（旧恢复密钥自动失效）");
+        new RecoveryKeyWindow(key) { Owner = this }.ShowDialog();
+        LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已生成新的应急恢复密钥";
+    }
+
+    private void HotkeyRecorderBox_GotFocus(object sender, RoutedEventArgs e)
+    {
+        // Temporarily unregister current hotkey so pressing it while recording doesn't lock everything
+        if (_hwndSource != null)
+        {
+            Win32.UnregisterHotKey(_hwndSource.Handle, HOTKEY_LOCK_ALL_ID);
+        }
+        HotkeyRecorderBox.Text = "请按下组合键...";
+    }
+
+    private void HotkeyRecorderBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        RegisterConfiguredHotkey(showFailureLog: false);
+        UpdateHotkeyDisplayUI();
+    }
+
+    private void HotkeyRecorderBox_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        e.Handled = true;
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        if (key == Key.Escape)
+        {
+            Keyboard.ClearFocus();
+            RegisterConfiguredHotkey(showFailureLog: false);
+            UpdateHotkeyDisplayUI();
+            return;
+        }
+
+        // Ignore pure modifier presses until a main key is pressed
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
+        {
+            return;
+        }
+
+        ModifierKeys mods = Keyboard.Modifiers;
+        if (mods == ModifierKeys.None)
+        {
+            LogStatusText.Text = "提示：全局快捷键必须包含 Ctrl、Alt 或 Shift 修饰键";
+            return;
+        }
+
+        if (IsDangerousSystemShortcut(mods, key))
+        {
+            LogStatusText.Text = "提示：该组合键与系统常用快捷键冲突（如复制/粘贴/关闭窗口），请加按第二个修饰键或换一个按键";
+            return;
+        }
+
+        uint win32Mods = 0;
+        var labelParts = new List<string>();
+        if (mods.HasFlag(ModifierKeys.Control)) { win32Mods |= Win32.MOD_CONTROL; labelParts.Add("Ctrl"); }
+        if (mods.HasFlag(ModifierKeys.Alt)) { win32Mods |= Win32.MOD_ALT; labelParts.Add("Alt"); }
+        if (mods.HasFlag(ModifierKeys.Shift)) { win32Mods |= Win32.MOD_SHIFT; labelParts.Add("Shift"); }
+        if (mods.HasFlag(ModifierKeys.Windows)) { win32Mods |= Win32.MOD_WIN; labelParts.Add("Win"); }
+
+        int vkInt = KeyInterop.VirtualKeyFromKey(key);
+        if (vkInt <= 0)
+            return;
+
+        labelParts.Add(FormatKeyDisplayName(key));
+        string newDisplay = string.Join(" + ", labelParts);
+
+        uint oldMods = _configService.Config.LockHotkeyModifiers;
+        uint oldVk = _configService.Config.LockHotkeyVirtualKey;
+        string oldDisplay = _configService.Config.LockHotkeyDisplay;
+
+        _configService.Config.LockHotkeyModifiers = win32Mods;
+        _configService.Config.LockHotkeyVirtualKey = (uint)vkInt;
+        _configService.Config.LockHotkeyDisplay = newDisplay;
+
+        if (RegisterConfiguredHotkey(showFailureLog: false))
+        {
+            _configService.Save();
+            Keyboard.ClearFocus();
+            UpdateHotkeyDisplayUI();
+            _auditLogService.Record(AuditLevel.Info, "快捷键设置", $"全局一键锁屏快捷键已修改为 {newDisplay}");
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 全局一键锁屏快捷键已更新为 {newDisplay}";
+        }
+        else
+        {
+            _configService.Config.LockHotkeyModifiers = oldMods;
+            _configService.Config.LockHotkeyVirtualKey = oldVk;
+            _configService.Config.LockHotkeyDisplay = oldDisplay;
+            RegisterConfiguredHotkey(showFailureLog: false);
+            LogStatusText.Text = $"快捷键 {newDisplay} 已被其他程序占用，请换一个组合键";
+        }
+    }
+
+    private static bool IsDangerousSystemShortcut(ModifierKeys mods, Key key)
+    {
+        if (mods == ModifierKeys.Control && key is Key.C or Key.V or Key.X or Key.A or Key.Z or Key.Y or Key.S or Key.W or Key.F or Key.R or Key.T or Key.N or Key.Tab or Key.Enter or Key.Space)
+            return true;
+
+        if (mods == ModifierKeys.Alt && key is Key.F4 or Key.Tab or Key.Space or Key.Enter)
+            return true;
+
+        if (mods == ModifierKeys.Shift && key is Key.Tab or Key.Enter or Key.Space)
+            return true;
+
+        return false;
+    }
+
+    private static string FormatKeyDisplayName(Key key)
+    {
+        string name = key.ToString();
+        if (name.Length == 2 && name[0] == 'D' && char.IsDigit(name[1]))
+            return name[1].ToString();
+
+        return key switch
+        {
+            Key.OemMinus => "-",
+            Key.OemPlus => "=",
+            Key.OemOpenBrackets => "[",
+            Key.OemCloseBrackets => "]",
+            Key.OemPipe => "\\",
+            Key.OemSemicolon => ";",
+            Key.OemQuotes => "'",
+            Key.OemComma => ",",
+            Key.OemPeriod => ".",
+            Key.OemQuestion => "/",
+            Key.OemTilde => "`",
+            _ => name
+        };
+    }
+
+    private void ResetHotkeyButton_Click(object sender, RoutedEventArgs e)
+    {
+        _configService.Config.LockHotkeyModifiers = Win32.MOD_CONTROL | Win32.MOD_ALT;
+        _configService.Config.LockHotkeyVirtualKey = Win32.VK_L;
+        _configService.Config.LockHotkeyDisplay = "Ctrl + Alt + L";
+        _configService.Save();
+        RegisterConfiguredHotkey(showFailureLog: true);
+        UpdateHotkeyDisplayUI();
+        LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已恢复默认快捷键 Ctrl + Alt + L";
+    }
+
+    private async void TestHelloButton_Click(object sender, RoutedEventArgs e)
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        var res = await _helloService.VerifyAsync(hwnd, "测试 Windows Hello 身份验证");
+        System.Windows.MessageBox.Show(
+            this,
+            res.Success ? "Windows Hello 验证成功！" : $"验证未通过：{res.Message}",
+            "Windows Hello 测试",
+            MessageBoxButton.OK,
+            res.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+    }
+}

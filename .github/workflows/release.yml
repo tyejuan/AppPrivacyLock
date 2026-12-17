@@ -1,0 +1,84 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Release (CI check)
+        run: dotnet build AppPrivacyLock.csproj -c Release
+
+      - name: Publish Single-File Executables
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-assets -Force | Out-Null
+
+          # 1. Lightweight single-file EXE (requires .NET 8 Desktop Runtime)
+          dotnet publish AppPrivacyLock.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o publish-fdd
+          Copy-Item "publish-fdd\AppPrivacyLock.exe" "release-assets\AppPrivacyLock-win-x64.exe"
+
+          # 2. Standalone portable single-file EXE (zero runtime prerequisites)
+          dotnet publish AppPrivacyLock.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o publish-scd
+          Copy-Item "publish-scd\AppPrivacyLock.exe" "release-assets\AppPrivacyLock-win-x64-portable.exe"
+
+          # 3. Generate SHA256 checksums for transparency & integrity verification
+          $files = Get-ChildItem "release-assets\*.exe" | Sort-Object Name
+          $lines = foreach ($f in $files) {
+              $h = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLowerInvariant()
+              "$h  $($f.Name)"
+          }
+          $lines | Out-File -FilePath "release-assets\SHA256SUMS.txt" -Encoding utf8NoBOM
+          Get-Content "release-assets\SHA256SUMS.txt"
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag `
+            "release-assets/AppPrivacyLock-win-x64.exe" `
+            "release-assets/AppPrivacyLock-win-x64-portable.exe" `
+            "release-assets/SHA256SUMS.txt" `
+            --title "AppPrivacyLock $tag" `
+            --generate-notes

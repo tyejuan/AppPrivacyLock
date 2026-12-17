@@ -1,0 +1,32 @@
+# .NET / Visual Studio build outputs
+bin/
+obj/
+out/
+publish/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+
+# NuGet & packages
+packages/
+*.nupkg
+*.snupkg
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# OS & temporary files
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.log
+*.tmp
+
+# Local runtime secrets / config (never commit)
+config.json
+config.dat
+audit.dat
+.elevate_token

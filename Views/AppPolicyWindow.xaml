@@ -1,0 +1,109 @@
+<Window x:Class="AppPrivacyLock.Views.AppPolicyWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="单应用独立锁定设置"
+        Width="470"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource BgCanvas}"
+        Foreground="{StaticResource TextPrimary}"
+        ResizeMode="NoResize">
+    <StackPanel Margin="24,22,24,22">
+        <!-- App Identity Header -->
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
+            <Border Width="42" Height="42" CornerRadius="10" Background="{StaticResource BgSurfaceElevated}" Margin="0,0,13,0">
+                <Grid>
+                    <TextBlock x:Name="InitialLetterText"
+                               Text="A"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               Foreground="#93C5FD"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"/>
+                    <Image x:Name="AppIconImage"
+                           Width="26" Height="26"
+                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                </Grid>
+            </Border>
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="AppNameText"
+                           Text="目标软件"
+                           FontSize="16"
+                           FontWeight="SemiBold"
+                           Foreground="{StaticResource TextPrimary}"
+                           TextTrimming="CharacterEllipsis"
+                           MaxWidth="340"/>
+                <TextBlock x:Name="ProcessNameText"
+                           Text="app.exe"
+                           FontSize="12"
+                           Foreground="{StaticResource TextMuted}"
+                           Margin="0,2,0,0"/>
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Policy Settings Card -->
+        <Border Style="{StaticResource Card}" Padding="16">
+            <StackPanel>
+                <!-- 1. Lock Mode -->
+                <TextBlock Text="锁定呈现方式" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
+                <TextBlock Text="可为该软件单独指定最小化零闪屏或实时遮罩覆盖" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,8"/>
+                <ComboBox x:Name="LockModeCombo" Style="{StaticResource DarkComboBox}" Margin="0,0,0,16">
+                    <ComboBoxItem Content="跟随全局策略" Tag="follow"/>
+                    <ComboBoxItem Content="最小化拦截模式（零闪屏隐身）" Tag="minimize"/>
+                    <ComboBoxItem Content="实时遮罩覆盖模式（原位盖锁屏）" Tag="overlay"/>
+                </ComboBox>
+
+                <!-- 2. Auto Relock Timeout -->
+                <TextBlock Text="切走 / 空闲超时自动重锁" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
+                <TextBlock Text="例如：聊天软件可设 30 秒，浏览器可设 5 分钟" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,8"/>
+                <ComboBox x:Name="RelockTimeoutCombo" Style="{StaticResource DarkComboBox}" Margin="0,0,0,16">
+                    <ComboBoxItem Content="跟随全局策略" Tag="follow"/>
+                    <ComboBoxItem Content="不按时间重锁" Tag="0"/>
+                    <ComboBoxItem Content="15 秒" Tag="15"/>
+                    <ComboBoxItem Content="30 秒" Tag="30"/>
+                    <ComboBoxItem Content="1 分钟" Tag="60"/>
+                    <ComboBoxItem Content="3 分钟" Tag="180"/>
+                    <ComboBoxItem Content="5 分钟" Tag="300"/>
+                    <ComboBoxItem Content="15 分钟" Tag="900"/>
+                </ComboBox>
+
+                <!-- 3. Relock on Minimize / Tray Hide -->
+                <TextBlock Text="最小化或隐藏至托盘后自动重锁" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
+                <TextBlock Text="适用于微信/QQ 等点 × 缩回托盘即立刻上锁的场景" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,8"/>
+                <ComboBox x:Name="RelockMinimizeCombo" Style="{StaticResource DarkComboBox}">
+                    <ComboBoxItem Content="跟随全局策略" Tag="follow"/>
+                    <ComboBoxItem Content="开启（最小化或隐藏托盘后立即重锁）" Tag="true"/>
+                    <ComboBoxItem Content="关闭（仅按超时或手动重锁）" Tag="false"/>
+                </ComboBox>
+            </StackPanel>
+        </Border>
+
+        <!-- Actions -->
+        <Grid Margin="0,18,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <Button Grid.Column="0"
+                    Content="恢复跟随全局"
+                    Style="{StaticResource GhostButton}"
+                    Click="ResetGlobalButton_Click"/>
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal">
+                <Button Content="取消"
+                        Style="{StaticResource SecondaryButton}"
+                        Click="CancelButton_Click"
+                        Width="82"
+                        Height="36"/>
+                <Button Content="保存策略"
+                        Style="{StaticResource PrimaryButton}"
+                        Click="SaveButton_Click"
+                        Margin="10,0,0,0"
+                        Width="104"
+                        Height="36"/>
+            </StackPanel>
+        </Grid>
+    </StackPanel>
+</Window>

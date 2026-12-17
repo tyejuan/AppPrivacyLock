@@ -1,0 +1,935 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Threading;
+using AppPrivacyLock.Models;
+using AppPrivacyLock.Native;
+using AppPrivacyLock.Views;
+using Microsoft.Win32;
+
+namespace AppPrivacyLock.Services;
+
+public class AppGuardService : IDisposable
+{
+    private readonly ConfigService _configService;
+    private readonly WindowsHelloService _helloService;
+    private readonly AuditLogService _auditLogService;
+    private readonly Dispatcher _dispatcher;
+
+    private readonly List<IntPtr> _hooks = new();
+    private Win32.WinEventDelegate? _winEventDelegate;
+
+    private sealed record SavedLayerState(bool HadLayeredStyle, uint ColorKey, byte Alpha, uint Flags);
+
+    private readonly Dictionary<uint, (string ProcessName, string? ExePath, DateTime CachedAt)> _processCache = new();
+    private static readonly TimeSpan ProcessCacheTtl = TimeSpan.FromSeconds(10);
+    private readonly Dictionary<string, DateTime> _unlockedAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTime> _lastForegroundAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<IntPtr, LockOverlayWindow> _overlays = new();
+    private readonly HashSet<IntPtr> _disabledWindows = new();
+    private readonly Dictionary<IntPtr, SavedLayerState> _cloakedWindows = new();
+
+    private readonly DispatcherTimer _maintenanceTimer;
+    private readonly DispatcherTimer _overlaySyncTimer;
+
+    private static readonly HashSet<string> TaskManagerProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Taskmgr",
+        "procexp",
+        "procexp64",
+        "ProcessHacker",
+        "SystemInformer"
+    };
+
+    private readonly ProtectedAppItem _taskManagerGuardItem = new()
+    {
+        Id = "__builtin_taskmgr__",
+        DisplayName = "任务管理器 / 进程工具",
+        ProcessName = "Taskmgr",
+        IsEnabled = true,
+        IsUnlocked = false
+    };
+
+    private string? _activePromptAppKey;
+    private UnlockWindow? _reusableUnlockWindow;
+    private bool _isDisposed;
+
+    public event Action<string>? StatusLogged;
+    public event Action? LockStatesChanged;
+    public event Action? SessionLocked;
+
+    public AppGuardService(
+        ConfigService configService,
+        WindowsHelloService helloService,
+        AuditLogService auditLogService,
+        Dispatcher dispatcher)
+    {
+        _configService = configService;
+        _helloService = helloService;
+        _auditLogService = auditLogService;
+        _dispatcher = dispatcher;
+
+        _maintenanceTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(2)
+        };
+        _maintenanceTimer.Tick += MaintenanceTimer_Tick;
+
+        _overlaySyncTimer = new DispatcherTimer(DispatcherPriority.Render, _dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(350)
+        };
+        _overlaySyncTimer.Tick += OverlaySyncTimer_Tick;
+    }
+
+    public void Start()
+    {
+        if (_hooks.Count > 0)
+            return;
+
+        _winEventDelegate = OnWinEvent;
+        uint flags = Win32.WINEVENT_OUTOFCONTEXT | Win32.WINEVENT_SKIPOWNPROCESS;
+
+        AddHook(Win32.EVENT_SYSTEM_FOREGROUND, Win32.EVENT_SYSTEM_FOREGROUND, flags);
+        AddHook(Win32.EVENT_SYSTEM_MINIMIZESTART, Win32.EVENT_SYSTEM_MINIMIZEEND, flags);
+        AddHook(Win32.EVENT_OBJECT_CREATE, Win32.EVENT_OBJECT_HIDE, flags);
+        AddHook(Win32.EVENT_OBJECT_LOCATIONCHANGE, Win32.EVENT_OBJECT_LOCATIONCHANGE, flags);
+
+        SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
+
+        _maintenanceTimer.Start();
+        _overlaySyncTimer.Start();
+
+        // Pre-warm reusable UnlockWindow so popping up takes < 2ms with zero loading animation
+        _reusableUnlockWindow = new UnlockWindow(_configService, _helloService, _auditLogService, reusableMode: true);
+        _reusableUnlockWindow.PreWarm();
+
+        Log("窗口隐私守卫已启动（Win32 事件钩子 · 零闪屏秒弹模式）");
+        EnforceCurrentWindows();
+    }
+
+    private void AddHook(uint minEvent, uint maxEvent, uint flags)
+    {
+        IntPtr hook = Win32.SetWinEventHook(minEvent, maxEvent, IntPtr.Zero, _winEventDelegate!, 0, 0, flags);
+        if (hook != IntPtr.Zero)
+        {
+            _hooks.Add(hook);
+        }
+    }
+
+    public void LockAllApps(string reason = "手动锁定全部应用")
+    {
+        _unlockedAt.Clear();
+        _lastForegroundAt.Clear();
+
+        foreach (var app in _configService.Config.ProtectedApps)
+        {
+            app.IsUnlocked = false;
+        }
+        _taskManagerGuardItem.IsUnlocked = false;
+
+        LockStatesChanged?.Invoke();
+        Log(reason);
+
+        if (_configService.Config.ProtectionEnabled)
+        {
+            EnforceCurrentWindows();
+        }
+    }
+
+    public void LockApp(ProtectedAppItem app, string? reason = null)
+    {
+        string key = app.NormalizedKey;
+        _unlockedAt.Remove(key);
+        _lastForegroundAt.Remove(key);
+        app.IsUnlocked = false;
+
+        LockStatesChanged?.Invoke();
+        Log(reason ?? $"已锁定 {app.DisplayName}");
+
+        if (_configService.Config.ProtectionEnabled && app.IsEnabled)
+        {
+            EnforceAppWindows(app, promptIfForeground: false);
+        }
+    }
+
+    private LockMode GetEffectiveLockMode(ProtectedAppItem app) =>
+        app.CustomLockMode ?? _configService.Config.LockMode;
+
+    private int GetEffectiveAutoRelockSeconds(ProtectedAppItem app) =>
+        app.CustomAutoRelockSeconds ?? _configService.Config.AutoRelockSeconds;
+
+    private bool GetEffectiveRelockOnMinimize(ProtectedAppItem app) =>
+        app.CustomRelockOnMinimize ?? _configService.Config.RelockOnMinimize;
+
+    public void RefreshProtectionMode()
+    {
+        if (!_configService.Config.ProtectionEnabled)
+        {
+            ClearAllOverlaysAndRestoreInput();
+            UncloakAllWindows(includeRecoverySweep: true);
+            Log("全局隐私保护已暂停");
+            return;
+        }
+
+        // Reconcile per-app effective mode cleanly (supports mixed MinimizeIntercept + BlurOverlay apps simultaneously)
+        foreach (var app in _configService.Config.ProtectedApps)
+        {
+            if (!app.IsEnabled)
+            {
+                RemoveOverlaysForApp(app);
+                UncloakWindowsForApp(app);
+            }
+            else if (GetEffectiveLockMode(app) == LockMode.MinimizeIntercept)
+            {
+                RemoveOverlaysForApp(app);
+            }
+            else
+            {
+                UncloakWindowsForApp(app);
+            }
+        }
+
+        if (!_configService.Config.ProtectTaskManager)
+        {
+            RemoveOverlaysForApp(_taskManagerGuardItem);
+            UncloakWindowsForApp(_taskManagerGuardItem);
+        }
+        else if (GetEffectiveLockMode(_taskManagerGuardItem) == LockMode.MinimizeIntercept)
+        {
+            RemoveOverlaysForApp(_taskManagerGuardItem);
+        }
+        else
+        {
+            UncloakWindowsForApp(_taskManagerGuardItem);
+        }
+
+        Log($"保护策略已刷新（全局默认：{_configService.Config.LockMode switch { LockMode.MinimizeIntercept => "最小化拦截", _ => "实时遮罩覆盖" }}）");
+        EnforceCurrentWindows();
+    }
+
+    public void EnforceCurrentWindows()
+    {
+        if (!_configService.Config.ProtectionEnabled)
+            return;
+
+        foreach (var app in _configService.Config.ProtectedApps.Where(a => a.IsEnabled && !a.IsUnlocked))
+        {
+            EnforceAppWindows(app, promptIfForeground: false);
+        }
+
+        if (_configService.Config.ProtectTaskManager && !_taskManagerGuardItem.IsUnlocked)
+        {
+            EnforceAppWindows(_taskManagerGuardItem, promptIfForeground: false);
+        }
+    }
+
+    private void EnforceAppWindows(ProtectedAppItem app, bool promptIfForeground)
+    {
+        IntPtr fg = Win32.GetForegroundWindow();
+        var windows = GetVisibleWindowsForApp(app);
+        LockMode mode = GetEffectiveLockMode(app);
+
+        foreach (IntPtr hwnd in windows)
+        {
+            if (mode == LockMode.MinimizeIntercept)
+            {
+                // Always apply Alpha=0 BEFORE minimizing (even if already minimized!) so restoring never flashes a single frame
+                CloakWindowTransparent(hwnd);
+                if (!Win32.IsIconic(hwnd))
+                {
+                    Win32.ShowWindowAsync(hwnd, Win32.SW_MINIMIZE);
+                    if (promptIfForeground && hwnd == fg)
+                    {
+                        RequestUnlockForApp(app, hwnd);
+                    }
+                }
+            }
+            else
+            {
+                if (Win32.IsIconic(hwnd))
+                    continue;
+                EnsureOverlayForWindow(app, hwnd, bringAbove: hwnd == fg);
+            }
+        }
+    }
+
+    private void OnWinEvent(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime)
+    {
+        if (_isDisposed || hwnd == IntPtr.Zero || idObject != Win32.OBJID_WINDOW)
+            return;
+
+        if (eventType == Win32.EVENT_OBJECT_DESTROY || eventType == Win32.EVENT_OBJECT_HIDE)
+        {
+            RemoveOverlay(hwnd);
+            if (eventType == Win32.EVENT_OBJECT_DESTROY)
+            {
+                _cloakedWindows.Remove(hwnd);
+            }
+            return;
+        }
+
+        if (!_configService.Config.ProtectionEnabled)
+            return;
+
+        // Early zero-flash cloak on newly created top-level windows of locked apps BEFORE their first paint
+        if (eventType == Win32.EVENT_OBJECT_CREATE)
+        {
+            int style = Win32.GetWindowLong(hwnd, Win32.GWL_STYLE);
+            int exStyle = Win32.GetWindowLong(hwnd, Win32.GWL_EXSTYLE);
+            if ((style & Win32.WS_CHILD) == 0 && (exStyle & Win32.WS_EX_TOOLWINDOW) == 0)
+            {
+                var createdApp = FindMatchingProtectedApp(hwnd);
+                if (createdApp != null &&
+                    createdApp.IsEnabled &&
+                    !createdApp.IsUnlocked &&
+                    GetEffectiveLockMode(createdApp) == LockMode.MinimizeIntercept)
+                {
+                    CloakWindowTransparent(hwnd);
+                }
+            }
+            return;
+        }
+
+        if (eventType == Win32.EVENT_OBJECT_LOCATIONCHANGE)
+        {
+            if (_overlays.TryGetValue(hwnd, out var existingOverlay))
+            {
+                if (Win32.IsIconic(hwnd) || !Win32.IsWindowVisible(hwnd))
+                {
+                    existingOverlay.Hide();
+                }
+                else if (Win32.TryGetAccurateWindowRect(hwnd, out var rect))
+                {
+                    if (!existingOverlay.IsVisible) existingOverlay.Show();
+                    existingOverlay.SyncPosition(rect, bringAboveTarget: Win32.GetForegroundWindow() == hwnd);
+                }
+            }
+            return;
+        }
+
+        var matchedApp = FindMatchingProtectedApp(hwnd);
+        if (matchedApp == null || !matchedApp.IsEnabled)
+            return;
+
+        if (eventType == Win32.EVENT_SYSTEM_MINIMIZESTART)
+        {
+            if (_overlays.TryGetValue(hwnd, out var overlay))
+            {
+                overlay.Hide();
+            }
+            return;
+        }
+
+        // Foreground, Show, or Restore from Minimize
+        if (eventType is Win32.EVENT_SYSTEM_FOREGROUND or Win32.EVENT_SYSTEM_MINIMIZEEND or Win32.EVENT_OBJECT_SHOW)
+        {
+            if (!Win32.IsStandardTopLevelWindow(hwnd) || Win32.IsIconic(hwnd))
+                return;
+
+            string key = matchedApp.NormalizedKey;
+            if (matchedApp.IsUnlocked)
+            {
+                _lastForegroundAt[key] = DateTime.Now;
+                return;
+            }
+
+            if (GetEffectiveLockMode(matchedApp) == LockMode.MinimizeIntercept)
+            {
+                CloakWindowTransparent(hwnd);
+                Win32.ShowWindowAsync(hwnd, Win32.SW_MINIMIZE);
+                if (eventType is Win32.EVENT_SYSTEM_FOREGROUND or Win32.EVENT_SYSTEM_MINIMIZEEND)
+                {
+                    RequestUnlockForApp(matchedApp, hwnd);
+                }
+            }
+            else
+            {
+                EnsureOverlayForWindow(matchedApp, hwnd, bringAbove: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 供主界面复用的热预热零动画验证弹窗（统一全软件无动画手感，且与窗口拦截互斥防冲突）。
+    /// </summary>
+    public async Task<bool> PromptReusableUnlockAsync(string targetTitle, string reasonMessage, IntPtr targetHwnd = default)
+    {
+        if (_activePromptAppKey != null)
+            return false;
+
+        _activePromptAppKey = "__ui_action__";
+        try
+        {
+            if (_reusableUnlockWindow != null)
+            {
+                return await _reusableUnlockWindow.PromptInstantAsync(targetTitle, reasonMessage, targetHwnd);
+            }
+
+            var fallback = new UnlockWindow(_configService, _helloService, targetTitle, reasonMessage, _auditLogService);
+            return fallback.ShowDialog() == true && fallback.IsAuthenticated;
+        }
+        finally
+        {
+            await Task.Delay(120);
+            _activePromptAppKey = null;
+        }
+    }
+
+    private void RequestUnlockForApp(ProtectedAppItem app, IntPtr targetHwnd)
+    {
+        string key = app.NormalizedKey;
+        if (_activePromptAppKey != null)
+            return;
+
+        _activePromptAppKey = key;
+        Log($"已拦截 {app.DisplayName}，等待身份验证...");
+
+        _dispatcher.BeginInvoke(DispatcherPriority.Send, async () =>
+        {
+            try
+            {
+                bool authenticated;
+                if (_reusableUnlockWindow != null)
+                {
+                    authenticated = await _reusableUnlockWindow.PromptInstantAsync(
+                        app.DisplayName,
+                        $"访问「{app.DisplayName}」需要验证身份",
+                        targetHwnd);
+                }
+                else
+                {
+                    var unlockWindow = new UnlockWindow(
+                        _configService,
+                        _helloService,
+                        app.DisplayName,
+                        $"访问「{app.DisplayName}」需要验证身份",
+                        _auditLogService);
+                    authenticated = unlockWindow.ShowDialog() == true && unlockWindow.IsAuthenticated;
+                }
+
+                if (authenticated)
+                {
+                    UnlockApp(app, targetHwnd);
+                }
+                else
+                {
+                    Log($"已取消解锁 {app.DisplayName}，保持锁定状态");
+                }
+            }
+            finally
+            {
+                await Task.Delay(250);
+                _activePromptAppKey = null;
+            }
+        });
+    }
+
+    private void UnlockApp(ProtectedAppItem app, IntPtr targetHwnd)
+    {
+        string key = app.NormalizedKey;
+        app.IsUnlocked = true;
+        _unlockedAt[key] = DateTime.Now;
+        _lastForegroundAt[key] = DateTime.Now;
+
+        RemoveOverlaysForApp(app);
+        UncloakWindowsForApp(app);
+        if (targetHwnd != IntPtr.Zero)
+        {
+            UncloakWindowTransparent(targetHwnd);
+            EnsureWindowNotStuckInvisible(targetHwnd);
+        }
+
+        LockStatesChanged?.Invoke();
+        Log($"已解锁 {app.DisplayName}");
+
+        if (targetHwnd != IntPtr.Zero && Win32.IsWindow(targetHwnd))
+        {
+            if (Win32.IsIconic(targetHwnd))
+            {
+                Win32.ShowWindow(targetHwnd, Win32.SW_RESTORE);
+            }
+            Win32.BringWindowToTop(targetHwnd);
+            Win32.SetForegroundWindow(targetHwnd);
+        }
+    }
+
+    /// <summary>
+    /// 将目标窗口在 DWM 合成层设为 Alpha = 0（100% 透明隐形），彻底消除点击任务栏或切回时的闪屏。
+    /// </summary>
+    private bool CloakWindowTransparent(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd))
+            return false;
+
+        if (_cloakedWindows.ContainsKey(hwnd))
+        {
+            Win32.SetLayeredWindowAttributes(hwnd, 0, 0, Win32.LWA_ALPHA);
+            return true;
+        }
+
+        int exStyle = Win32.GetWindowLong(hwnd, Win32.GWL_EXSTYLE);
+        bool hadLayered = (exStyle & Win32.WS_EX_LAYERED) != 0;
+
+        if (hadLayered)
+        {
+            // If window already uses per-pixel UpdateLayeredWindow, GetLayeredWindowAttributes returns false; skip safely
+            if (!Win32.GetLayeredWindowAttributes(hwnd, out uint crKey, out byte alpha, out uint flags))
+                return false;
+
+            byte safeAlpha = alpha == 0 ? (byte)255 : alpha;
+            if (!Win32.SetLayeredWindowAttributes(hwnd, crKey, 0, flags | Win32.LWA_ALPHA))
+                return false;
+
+            _cloakedWindows[hwnd] = new SavedLayerState(true, crKey, safeAlpha, flags);
+            Win32.SetTransitionsDisabled(hwnd, true);
+            return true;
+        }
+        else
+        {
+            Win32.SetWindowLong(hwnd, Win32.GWL_EXSTYLE, exStyle | Win32.WS_EX_LAYERED);
+            if (!Win32.SetLayeredWindowAttributes(hwnd, 0, 0, Win32.LWA_ALPHA))
+            {
+                // Revert if target rejected layered attribute (e.g., UIPI elevated window)
+                Win32.SetWindowLong(hwnd, Win32.GWL_EXSTYLE, exStyle);
+                return false;
+            }
+
+            _cloakedWindows[hwnd] = new SavedLayerState(false, 0, 255, Win32.LWA_ALPHA);
+            Win32.SetTransitionsDisabled(hwnd, true);
+            return true;
+        }
+    }
+
+    private void UncloakWindowTransparent(IntPtr hwnd)
+    {
+        if (!_cloakedWindows.Remove(hwnd, out var saved))
+            return;
+
+        if (!Win32.IsWindow(hwnd))
+            return;
+
+        Win32.SetTransitionsDisabled(hwnd, false);
+
+        if (saved.HadLayeredStyle)
+        {
+            Win32.SetLayeredWindowAttributes(hwnd, saved.ColorKey, saved.Alpha, saved.Flags);
+        }
+        else
+        {
+            Win32.SetLayeredWindowAttributes(hwnd, 0, 255, Win32.LWA_ALPHA);
+            int curEx = Win32.GetWindowLong(hwnd, Win32.GWL_EXSTYLE);
+            Win32.SetWindowLong(hwnd, Win32.GWL_EXSTYLE, curEx & ~Win32.WS_EX_LAYERED);
+            Win32.RedrawWindow(
+                hwnd,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                Win32.RDW_ERASE | Win32.RDW_INVALIDATE | Win32.RDW_FRAME | Win32.RDW_ALLCHILDREN);
+        }
+    }
+
+    /// <summary>
+    /// 崩溃/重启自愈兜底：即使旧进程曾意外退出导致窗口残留 Alpha=0，解锁或退出时也会自动恢复可见性。
+    /// </summary>
+    private static void EnsureWindowNotStuckInvisible(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !Win32.IsWindow(hwnd))
+            return;
+
+        int exStyle = Win32.GetWindowLong(hwnd, Win32.GWL_EXSTYLE);
+        if ((exStyle & Win32.WS_EX_LAYERED) != 0 &&
+            Win32.GetLayeredWindowAttributes(hwnd, out _, out byte alpha, out _) &&
+            alpha == 0)
+        {
+            Win32.SetLayeredWindowAttributes(hwnd, 0, 255, Win32.LWA_ALPHA);
+            Win32.SetWindowLong(hwnd, Win32.GWL_EXSTYLE, exStyle & ~Win32.WS_EX_LAYERED);
+            Win32.RedrawWindow(
+                hwnd,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                Win32.RDW_ERASE | Win32.RDW_INVALIDATE | Win32.RDW_FRAME | Win32.RDW_ALLCHILDREN);
+        }
+    }
+
+    private void UncloakWindowsForApp(ProtectedAppItem app)
+    {
+        foreach (IntPtr hwnd in GetVisibleWindowsForApp(app))
+        {
+            UncloakWindowTransparent(hwnd);
+            EnsureWindowNotStuckInvisible(hwnd);
+        }
+
+        foreach (IntPtr hwnd in _cloakedWindows.Keys.ToList())
+        {
+            if (!Win32.IsWindow(hwnd))
+            {
+                _cloakedWindows.Remove(hwnd);
+                continue;
+            }
+            var matched = FindMatchingProtectedApp(hwnd);
+            if (matched != null && string.Equals(matched.NormalizedKey, app.NormalizedKey, StringComparison.OrdinalIgnoreCase))
+            {
+                UncloakWindowTransparent(hwnd);
+            }
+        }
+    }
+
+    private void UncloakAllWindows(bool includeRecoverySweep)
+    {
+        foreach (IntPtr hwnd in _cloakedWindows.Keys.ToList())
+        {
+            UncloakWindowTransparent(hwnd);
+        }
+        _cloakedWindows.Clear();
+
+        if (includeRecoverySweep)
+        {
+            foreach (var app in _configService.Config.ProtectedApps)
+            {
+                foreach (IntPtr hwnd in GetVisibleWindowsForApp(app))
+                {
+                    EnsureWindowNotStuckInvisible(hwnd);
+                }
+            }
+            foreach (IntPtr hwnd in GetVisibleWindowsForApp(_taskManagerGuardItem))
+            {
+                EnsureWindowNotStuckInvisible(hwnd);
+            }
+        }
+    }
+
+    private void EnsureOverlayForWindow(ProtectedAppItem app, IntPtr hwnd, bool bringAbove)
+    {
+        if (!Win32.TryGetAccurateWindowRect(hwnd, out var rect))
+            return;
+
+        if (!_overlays.TryGetValue(hwnd, out var overlay))
+        {
+            overlay = new LockOverlayWindow(hwnd, app);
+            overlay.UnlockRequested += (item, target) => RequestUnlockForApp(item, target);
+            overlay.MinimizeRequested += target =>
+            {
+                if (Win32.IsWindow(target))
+                {
+                    Win32.EnableWindow(target, true);
+                    Win32.ShowWindow(target, Win32.SW_MINIMIZE);
+                }
+                if (_overlays.TryGetValue(target, out var ov))
+                {
+                    ov.Hide();
+                }
+            };
+
+            _overlays[hwnd] = overlay;
+            overlay.Show();
+        }
+        else if (!overlay.IsVisible)
+        {
+            overlay.Show();
+        }
+
+        if (_disabledWindows.Add(hwnd))
+        {
+            Win32.EnableWindow(hwnd, false);
+        }
+
+        overlay.SyncPosition(rect, bringAboveTarget: bringAbove);
+    }
+
+    private void RemoveOverlay(IntPtr hwnd)
+    {
+        if (_overlays.Remove(hwnd, out var overlay))
+        {
+            try { overlay.Close(); } catch { }
+        }
+
+        if (_disabledWindows.Remove(hwnd) && Win32.IsWindow(hwnd))
+        {
+            Win32.EnableWindow(hwnd, true);
+        }
+    }
+
+    private void RemoveOverlaysForApp(ProtectedAppItem app)
+    {
+        var toRemove = _overlays
+            .Where(kv => string.Equals(kv.Value.AppItem.NormalizedKey, app.NormalizedKey, StringComparison.OrdinalIgnoreCase))
+            .Select(kv => kv.Key)
+            .ToList();
+
+        foreach (IntPtr hwnd in toRemove)
+        {
+            RemoveOverlay(hwnd);
+        }
+    }
+
+    private void ClearAllOverlaysAndRestoreInput()
+    {
+        foreach (var overlay in _overlays.Values.ToList())
+        {
+            try { overlay.Close(); } catch { }
+        }
+        _overlays.Clear();
+
+        foreach (IntPtr hwnd in _disabledWindows.ToList())
+        {
+            if (Win32.IsWindow(hwnd))
+            {
+                Win32.EnableWindow(hwnd, true);
+            }
+        }
+        _disabledWindows.Clear();
+    }
+
+    private void OverlaySyncTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_isDisposed || !_configService.Config.ProtectionEnabled)
+            return;
+
+        // Collect all currently locked apps whose effective mode is BlurOverlay
+        var overlayApps = _configService.Config.ProtectedApps
+            .Where(a => a.IsEnabled && !a.IsUnlocked && GetEffectiveLockMode(a) == LockMode.BlurOverlay)
+            .ToList();
+
+        if (_configService.Config.ProtectTaskManager &&
+            !_taskManagerGuardItem.IsUnlocked &&
+            GetEffectiveLockMode(_taskManagerGuardItem) == LockMode.BlurOverlay)
+        {
+            overlayApps.Add(_taskManagerGuardItem);
+        }
+
+        if (_overlays.Count == 0 && overlayApps.Count == 0)
+            return;
+
+        IntPtr fg = Win32.GetForegroundWindow();
+
+        // Clean up dead windows, unlocked apps, or apps switched to MinimizeIntercept
+        foreach (var kv in _overlays.ToList())
+        {
+            IntPtr hwnd = kv.Key;
+            var overlay = kv.Value;
+
+            if (!Win32.IsWindow(hwnd) ||
+                !overlay.AppItem.IsEnabled ||
+                overlay.AppItem.IsUnlocked ||
+                GetEffectiveLockMode(overlay.AppItem) != LockMode.BlurOverlay)
+            {
+                RemoveOverlay(hwnd);
+                continue;
+            }
+
+            if (Win32.IsIconic(hwnd) || !Win32.IsWindowVisible(hwnd))
+            {
+                if (overlay.IsVisible) overlay.Hide();
+                continue;
+            }
+
+            if (Win32.TryGetAccurateWindowRect(hwnd, out var rect))
+            {
+                if (!overlay.IsVisible) overlay.Show();
+                overlay.SyncPosition(rect, bringAboveTarget: hwnd == fg);
+            }
+        }
+
+        // Catch any newly opened visible windows of BlurOverlay locked apps
+        foreach (var app in overlayApps)
+        {
+            foreach (IntPtr hwnd in GetVisibleWindowsForApp(app))
+            {
+                if (!Win32.IsIconic(hwnd) && !_overlays.ContainsKey(hwnd))
+                {
+                    EnsureOverlayForWindow(app, hwnd, bringAbove: hwnd == fg);
+                }
+            }
+        }
+    }
+
+    private void MaintenanceTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_isDisposed || !_configService.Config.ProtectionEnabled)
+            return;
+
+        DateTime now = DateTime.Now;
+        IntPtr fg = Win32.GetForegroundWindow();
+        var fgApp = fg != IntPtr.Zero ? FindMatchingProtectedApp(fg) : null;
+        if (fgApp != null && fgApp.IsUnlocked)
+        {
+            _lastForegroundAt[fgApp.NormalizedKey] = now;
+        }
+
+        TimeSpan systemIdle = Win32.GetSystemIdleTime();
+
+        var unlockedApps = _configService.Config.ProtectedApps
+            .Where(a => a.IsEnabled && a.IsUnlocked)
+            .ToList();
+
+        if (_configService.Config.ProtectTaskManager && _taskManagerGuardItem.IsUnlocked)
+        {
+            unlockedApps.Add(_taskManagerGuardItem);
+        }
+
+        foreach (var app in unlockedApps)
+        {
+            string key = app.NormalizedKey;
+            DateTime unlockedTime = _unlockedAt.GetValueOrDefault(key, now);
+
+            // Give a 3-second grace window after unlocking so restoring doesn't re-trigger relock
+            if ((now - unlockedTime).TotalSeconds < 3)
+                continue;
+
+            // 1. Relock on minimize or hide-to-tray (per-app override or global default)
+            if (GetEffectiveRelockOnMinimize(app))
+            {
+                var windows = GetVisibleWindowsForApp(app);
+                if (windows.Count == 0)
+                {
+                    LockApp(app, $"{app.DisplayName} 窗口已隐藏/关闭，自动重新上锁");
+                    continue;
+                }
+                if (windows.All(Win32.IsIconic))
+                {
+                    LockApp(app, $"{app.DisplayName} 已最小化，自动重新上锁");
+                    continue;
+                }
+            }
+
+            // 2. Relock after timeout (per-app override or global default)
+            int relockSeconds = GetEffectiveAutoRelockSeconds(app);
+            if (relockSeconds > 0)
+            {
+                DateTime lastActive = _lastForegroundAt.GetValueOrDefault(key, unlockedTime);
+                bool awayTooLong = (now - lastActive).TotalSeconds >= relockSeconds;
+                bool idleTooLong = systemIdle.TotalSeconds >= relockSeconds;
+
+                if (awayTooLong || idleTooLong)
+                {
+                    LockApp(app, $"{app.DisplayName} 超时未操作，已自动重新上锁");
+                }
+            }
+        }
+    }
+
+    private void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionLock && _configService.Config.RelockOnSessionLock)
+        {
+            _dispatcher.BeginInvoke(() =>
+            {
+                LockAllApps("检测到系统锁屏 (Win+L)，已自动锁定全部受保护应用");
+                SessionLocked?.Invoke();
+            });
+        }
+    }
+
+    private ProtectedAppItem? FindMatchingProtectedApp(IntPtr hwnd)
+    {
+        Win32.GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == 0 || pid == Environment.ProcessId)
+            return null;
+
+        DateTime now = DateTime.UtcNow;
+        if (!_processCache.TryGetValue(pid, out var info) || (now - info.CachedAt) > ProcessCacheTtl)
+        {
+            string? exePath = Win32.TryGetProcessPath(pid);
+            string procName = !string.IsNullOrWhiteSpace(exePath)
+                ? Path.GetFileNameWithoutExtension(exePath)
+                : TryGetProcessName(pid);
+
+            if (string.IsNullOrWhiteSpace(procName))
+                return null;
+
+            info = (procName, exePath, now);
+            if (_processCache.Count > 512)
+                _processCache.Clear();
+            _processCache[pid] = info;
+        }
+
+        foreach (var app in _configService.Config.ProtectedApps)
+        {
+            if (!string.IsNullOrWhiteSpace(app.ExecutablePath) && !string.IsNullOrWhiteSpace(info.ExePath))
+            {
+                if (string.Equals(app.ExecutablePath, info.ExePath, StringComparison.OrdinalIgnoreCase))
+                    return app;
+            }
+
+            if (!string.IsNullOrWhiteSpace(app.ProcessName) &&
+                string.Equals(app.ProcessName, info.ProcessName, StringComparison.OrdinalIgnoreCase))
+            {
+                return app;
+            }
+        }
+
+        if (_configService.Config.ProtectTaskManager &&
+            TaskManagerProcessNames.Contains(info.ProcessName))
+        {
+            return _taskManagerGuardItem;
+        }
+
+        return null;
+    }
+
+    private List<IntPtr> GetVisibleWindowsForApp(ProtectedAppItem app)
+    {
+        var result = new List<IntPtr>();
+        Win32.EnumWindows((hwnd, _) =>
+        {
+            if (!Win32.IsStandardTopLevelWindow(hwnd))
+                return true;
+
+            var matched = FindMatchingProtectedApp(hwnd);
+            if (matched != null && string.Equals(matched.NormalizedKey, app.NormalizedKey, StringComparison.OrdinalIgnoreCase))
+            {
+                result.Add(hwnd);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    private static string TryGetProcessName(uint pid)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById((int)pid);
+            return proc.ProcessName;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private void Log(string message)
+    {
+        StatusLogged?.Invoke($"[{DateTime.Now:HH:mm:ss}] {message}");
+    }
+
+    public void Dispose()
+    {
+        if (_isDisposed)
+            return;
+        _isDisposed = true;
+
+        _maintenanceTimer.Stop();
+        _overlaySyncTimer.Stop();
+        SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
+
+        foreach (IntPtr hook in _hooks)
+        {
+            Win32.UnhookWinEvent(hook);
+        }
+        _hooks.Clear();
+
+        _reusableUnlockWindow?.ForceCloseReusable();
+        _reusableUnlockWindow = null;
+
+        ClearAllOverlaysAndRestoreInput();
+        UncloakAllWindows(includeRecoverySweep: true);
+    }
+}
