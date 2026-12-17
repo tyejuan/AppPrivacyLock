@@ -643,14 +643,23 @@ public class WebGuardService : IDisposable
                     if (r.IsEmpty || r.Width < 36 || r.Height < 14)
                         continue;
 
-                    // Clip within browser top bar bounds
-                    int left = (int)Math.Round(r.Left) + 4;
-                    int top = (int)Math.Round(r.Top) + 3;
-                    int rightPadding = r.Width > 72 ? 24 : 6; // Keep right close button visually unobscured
-                    int width = Math.Max(36, (int)Math.Round(r.Width) - 4 - rightPadding);
-                    int height = Math.Max(18, Math.Min(30, (int)Math.Round(r.Height) - 6));
+                    // Scale margins proportionally to actual physical tab height (fixes 125%/150%/200% high-DPI screens!)
+                    double dpiScale = Math.Clamp(r.Height / 36.0, 0.85, 3.0);
+                    int padLeft = (int)Math.Round(5 * dpiScale);
+                    int padTop = (int)Math.Round(2 * dpiScale);
+                    int padBottom = (int)Math.Round(2 * dpiScale);
+                    int padRight = r.Width > 76 * dpiScale
+                        ? (int)Math.Round(26 * dpiScale)
+                        : (int)Math.Round(5 * dpiScale);
 
-                    if (left < winRect.Left || left + width > winRect.Right || top < winRect.Top)
+                    int left = Math.Max(winRect.Left, (int)Math.Round(r.Left) + padLeft);
+                    int top = Math.Max(winRect.Top, (int)Math.Round(r.Top) + padTop);
+                    int right = Math.Min(winRect.Right, (int)Math.Round(r.Right) - padRight);
+                    int bottom = Math.Min(winRect.Bottom, (int)Math.Round(r.Bottom) - padBottom);
+
+                    int width = right - left;
+                    int height = bottom - top;
+                    if (width < 32 || height < 18)
                         continue;
 
                     rectsToMask.Add((left, top, width, height));

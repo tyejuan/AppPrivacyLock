@@ -10,18 +10,18 @@
     <Border Background="#1E2430"
             BorderBrush="#334155"
             BorderThickness="1"
-            CornerRadius="5"
-            Padding="6,0">
+            CornerRadius="7"
+            Padding="8,0">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
             <Path Data="{StaticResource IconLock}"
                   Stroke="#60A5FA"
                   StrokeThickness="1.8"
-                  Width="11" Height="11"
+                  Width="12" Height="12"
                   Stretch="Uniform"
-                  Margin="0,0,5,0"
+                  Margin="0,0,6,0"
                   VerticalAlignment="Center"/>
             <TextBlock Text="已保护标签"
-                       FontSize="11"
+                       FontSize="11.5"
                        FontWeight="Medium"
                        Foreground="#CBD5E1"
                        VerticalAlignment="Center"

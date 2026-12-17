@@ -3,6 +3,8 @@ bin/
 obj/
 out/
 publish/
+publish-*/
+release-assets/
 *.user
 *.suo
 *.userosscache

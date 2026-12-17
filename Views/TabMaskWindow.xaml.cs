@@ -57,6 +57,22 @@ public partial class TabMaskWindow : Window
 
     public void ShowAtPixelRect(int leftPx, int topPx, int widthPx, int heightPx)
     {
+        int safeW = Math.Max(36, widthPx);
+        int safeH = Math.Max(20, heightPx);
+
+        // Sync WPF logical DIP size so Border/content never stays clamped to PreWarm's initial 26-DIP height
+        var source = PresentationSource.FromVisual(this);
+        if (source?.CompositionTarget != null)
+        {
+            var m = source.CompositionTarget.TransformFromDevice;
+            var tl = m.Transform(new System.Windows.Point(leftPx, topPx));
+            var br = m.Transform(new System.Windows.Point(leftPx + safeW, topPx + safeH));
+            Left = tl.X;
+            Top = tl.Y;
+            Width = Math.Max(30, br.X - tl.X);
+            Height = Math.Max(18, br.Y - tl.Y);
+        }
+
         if (!IsVisible)
         {
             Show();
@@ -73,8 +89,8 @@ public partial class TabMaskWindow : Window
             Win32.HWND_TOPMOST,
             leftPx,
             topPx,
-            Math.Max(36, widthPx),
-            Math.Max(18, heightPx),
+            safeW,
+            safeH,
             Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
     }
 
