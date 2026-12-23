@@ -9,15 +9,15 @@
         Topmost="False"
         IsHitTestVisible="False"
         Background="Transparent">
-    <Border Background="#1E2430"
-            BorderBrush="#334155"
+    <Border Background="{DynamicResource BgSurfaceElevated}"
+            BorderBrush="{DynamicResource BorderStrong}"
             BorderThickness="1"
             CornerRadius="7"
             Padding="8,0"
             IsHitTestVisible="False">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
             <Path Data="{StaticResource IconLock}"
-                  Stroke="#60A5FA"
+                  Stroke="{DynamicResource AccentText}"
                   StrokeThickness="1.8"
                   Width="12" Height="12"
                   Stretch="Uniform"
@@ -26,7 +26,7 @@
             <TextBlock Text="已保护标签"
                        FontSize="11.5"
                        FontWeight="Medium"
-                       Foreground="#CBD5E1"
+                       Foreground="{DynamicResource TextPrimary}"
                        VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis"/>
         </StackPanel>

@@ -55,10 +55,10 @@
 - 可直接勾选安装 **SYSTEM 后台守护服务** 与桌面快捷方式；
 - 支持在 Windows「设置 → 应用 → 已安装的应用」中一键正规卸载（自动停止服务并清理开机自启）。
 
-### 方式二：绿色免安装单文件版
+### 方式二：绿色免安装版
 同样可在 **Releases** 页面下载：
-- `AppPrivacyLock-win-x64-portable.exe`：全独立便携版（免安装任何运行库，双击即用）
-- `AppPrivacyLock-win-x64.exe`：轻量单文件版（需已安装 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)）
+- `AppPrivacyLock-win-x64-portable.zip`：全独立便携包。解压后请保留主程序与 `AppPrivacyLock-BrowserReader.exe` 在同一目录，免安装运行库。
+- `AppPrivacyLock-win-x64.exe` 与 `AppPrivacyLock-BrowserReader-win-x64.exe`：轻量版配套文件。需已安装 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)。将读取器重命名为 `AppPrivacyLock-BrowserReader.exe`，并与主程序放在同一目录。
 - `SHA256SUMS.txt`：由 GitHub Actions 云端自动构建生成的校验和
 
 ### 方式三：极客 PowerShell 脚本部署

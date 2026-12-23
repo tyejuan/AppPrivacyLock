@@ -7,8 +7,8 @@
         MinWidth="520"
         MinHeight="460"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource BgCanvas}"
-        Foreground="{StaticResource TextPrimary}">
+        Background="{DynamicResource BgCanvas}"
+        Foreground="{DynamicResource TextPrimary}">
     <Grid Margin="22,18,22,20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -25,13 +25,13 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0">
-                <TextBlock Text="添加当前已打开的网页" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                <TextBlock Text="添加当前已打开的网页" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
                 <TextBlock Text="自动识别 Chrome / Edge / Firefox 等浏览器的当前活动网址与全部后台标签页，勾选即可一键加入"
-                           FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0"/>
+                           FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,3,0,0"/>
             </StackPanel>
             <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Click="RefreshButton_Click" VerticalAlignment="Center" Padding="11,7">
                 <StackPanel Orientation="Horizontal">
-                    <Path Data="{StaticResource IconRefresh}" Stroke="{StaticResource TextPrimary}" StrokeThickness="1.7" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0"/>
+                    <Path Data="{StaticResource IconRefresh}" Stroke="{DynamicResource TextPrimary}" StrokeThickness="1.7" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0"/>
                     <TextBlock Text="刷新"/>
                 </StackPanel>
             </Button>
@@ -51,7 +51,7 @@
                 <TextBlock x:Name="StatusHintText"
                            Text="正在扫描已打开的浏览器标签页..."
                            FontSize="13"
-                           Foreground="{StaticResource TextSecondary}"
+                           Foreground="{DynamicResource TextSecondary}"
                            HorizontalAlignment="Center"
                            VerticalAlignment="Center"
                            TextAlignment="Center"
@@ -61,7 +61,7 @@
                 <ListView x:Name="TabsListView"
                           Background="Transparent"
                           BorderThickness="0"
-                          Foreground="{StaticResource TextPrimary}"
+                          Foreground="{DynamicResource TextPrimary}"
                           ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                           Visibility="Collapsed">
                     <ListView.ItemContainerStyle>
@@ -103,11 +103,11 @@
                                     <TextBlock Text="{Binding Title}"
                                                FontSize="13.5"
                                                FontWeight="SemiBold"
-                                               Foreground="{StaticResource TextPrimary}"
+                                               Foreground="{DynamicResource TextPrimary}"
                                                TextTrimming="CharacterEllipsis"/>
                                     <TextBlock Text="{Binding SubtitleText}"
                                                FontSize="11.5"
-                                               Foreground="{StaticResource TextMuted}"
+                                               Foreground="{DynamicResource TextMuted}"
                                                TextTrimming="CharacterEllipsis"
                                                Margin="0,2,0,0"/>
                                 </StackPanel>
@@ -136,14 +136,14 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="加入方式：" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBlock Grid.Column="0" Text="加入方式：" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <ComboBox x:Name="ModeCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}">
                     <ComboBoxItem Content="网页隐私锁（推荐）" Tag="privacy" IsSelected="True"/>
                     <ComboBoxItem Content="直接拦截并关闭/重定向" Tag="direct"/>
                     <ComboBoxItem Content="官方底层硬屏蔽" Tag="hard"/>
                     <ComboBoxItem Content="仅监控告警（不拦截）" Tag="monitor"/>
                 </ComboBox>
-                <TextBlock Grid.Column="3" Text="切走标签页立刻重锁" FontSize="12" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBlock Grid.Column="3" Text="切走标签页立刻重锁" FontSize="12" Foreground="{DynamicResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <CheckBox x:Name="RelockOnLeaveCheckBox" Grid.Column="4" Style="{StaticResource ToggleSwitch}" IsChecked="True"/>
             </Grid>
         </Border>
@@ -158,7 +158,7 @@
                        Grid.Column="0"
                        Text="提示：当前活动标签自动提取精确域名，后台标签自动提取标题关键词（添加后可在列表微调）。"
                        FontSize="11.5"
-                       Foreground="{StaticResource TextMuted}"
+                       Foreground="{DynamicResource TextMuted}"
                        VerticalAlignment="Center"
                        TextWrapping="Wrap"
                        Margin="0,0,12,0"/>

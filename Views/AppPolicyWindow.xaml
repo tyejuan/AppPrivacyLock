@@ -5,13 +5,13 @@
         Width="470"
         SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource BgCanvas}"
-        Foreground="{StaticResource TextPrimary}"
+        Background="{DynamicResource BgCanvas}"
+        Foreground="{DynamicResource TextPrimary}"
         ResizeMode="NoResize">
     <StackPanel Margin="24,22,24,22">
         <!-- App Identity Header -->
         <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
-            <Border Width="42" Height="42" CornerRadius="10" Background="{StaticResource BgSurfaceElevated}" Margin="0,0,13,0">
+            <Border Width="42" Height="42" CornerRadius="10" Background="{DynamicResource BgSurfaceElevated}" Margin="0,0,13,0">
                 <Grid>
                     <TextBlock x:Name="InitialLetterText"
                                Text="A"
@@ -30,13 +30,13 @@
                            Text="目标软件"
                            FontSize="16"
                            FontWeight="SemiBold"
-                           Foreground="{StaticResource TextPrimary}"
+                           Foreground="{DynamicResource TextPrimary}"
                            TextTrimming="CharacterEllipsis"
                            MaxWidth="340"/>
                 <TextBlock x:Name="ProcessNameText"
                            Text="app.exe"
                            FontSize="12"
-                           Foreground="{StaticResource TextMuted}"
+                           Foreground="{DynamicResource TextMuted}"
                            Margin="0,2,0,0"/>
             </StackPanel>
         </StackPanel>
@@ -45,8 +45,8 @@
         <Border Style="{StaticResource Card}" Padding="16">
             <StackPanel>
                 <!-- 1. Lock Mode -->
-                <TextBlock Text="锁定呈现方式" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
-                <TextBlock Text="可为该软件单独指定最小化零闪屏或实时遮罩覆盖" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,8"/>
+                <TextBlock Text="锁定呈现方式" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,4"/>
+                <TextBlock Text="可为该软件单独指定最小化零闪屏或实时遮罩覆盖" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,8"/>
                 <ComboBox x:Name="LockModeCombo" Style="{StaticResource DarkComboBox}" Margin="0,0,0,16">
                     <ComboBoxItem Content="跟随全局策略" Tag="follow"/>
                     <ComboBoxItem Content="最小化拦截模式（零闪屏隐身）" Tag="minimize"/>
@@ -54,8 +54,8 @@
                 </ComboBox>
 
                 <!-- 2. Auto Relock Timeout -->
-                <TextBlock Text="切走 / 空闲超时自动重锁" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
-                <TextBlock Text="例如：聊天软件可设 30 秒，浏览器可设 5 分钟" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,8"/>
+                <TextBlock Text="切走 / 空闲超时自动重锁" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,4"/>
+                <TextBlock Text="例如：聊天软件可设 30 秒，浏览器可设 5 分钟" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,8"/>
                 <ComboBox x:Name="RelockTimeoutCombo" Style="{StaticResource DarkComboBox}" Margin="0,0,0,16">
                     <ComboBoxItem Content="跟随全局策略" Tag="follow"/>
                     <ComboBoxItem Content="不按时间重锁" Tag="0"/>
@@ -68,8 +68,8 @@
                 </ComboBox>
 
                 <!-- 3. Relock on Minimize / Tray Hide -->
-                <TextBlock Text="最小化或隐藏至托盘后自动重锁" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
-                <TextBlock Text="适用于微信/QQ 等点 × 缩回托盘即立刻上锁的场景" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,8"/>
+                <TextBlock Text="最小化或隐藏至托盘后自动重锁" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,4"/>
+                <TextBlock Text="适用于微信/QQ 等点 × 缩回托盘即立刻上锁的场景" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,8"/>
                 <ComboBox x:Name="RelockMinimizeCombo" Style="{StaticResource DarkComboBox}" Margin="0,0,0,16">
                     <ComboBoxItem Content="跟随全局策略" Tag="follow"/>
                     <ComboBoxItem Content="开启（最小化或隐藏托盘后立即重锁）" Tag="true"/>
@@ -77,37 +77,37 @@
                 </ComboBox>
 
                 <!-- 4. Independent Schedule -->
-                <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,0,0,12"/>
+                <Border Height="1" Background="{DynamicResource BorderSubtle}" Margin="0,0,0,12"/>
                 <Grid Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
-                        <TextBlock Text="单应用独立定时日程" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                        <TextBlock Text="开启后覆盖全局日程，按本应用专属时段自动上锁" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                        <TextBlock Text="单应用独立定时日程" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                        <TextBlock Text="开启后覆盖全局日程，按本应用专属时段自动上锁" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                     </StackPanel>
                     <CheckBox x:Name="AppScheduleCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="AppScheduleCheckBox_Click"/>
                 </Grid>
 
                 <StackPanel x:Name="AppSchedulePanel" Visibility="Collapsed" Margin="0,4,0,0">
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <CheckBox x:Name="DayMonCheck" Content="一" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
-                        <CheckBox x:Name="DayTueCheck" Content="二" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
-                        <CheckBox x:Name="DayWedCheck" Content="三" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
-                        <CheckBox x:Name="DayThuCheck" Content="四" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
-                        <CheckBox x:Name="DayFriCheck" Content="五" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
-                        <CheckBox x:Name="DaySatCheck" Content="六" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
-                        <CheckBox x:Name="DaySunCheck" Content="日" Foreground="{StaticResource TextPrimary}" IsChecked="True"/>
+                        <CheckBox x:Name="DayMonCheck" Content="一" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DayTueCheck" Content="二" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DayWedCheck" Content="三" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DayThuCheck" Content="四" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DayFriCheck" Content="五" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DaySatCheck" Content="六" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,9,0"/>
+                        <CheckBox x:Name="DaySunCheck" Content="日" Foreground="{DynamicResource TextPrimary}" IsChecked="True"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="时段：" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBlock Text="时段：" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                         <ComboBox x:Name="StartHourCombo" Width="58" Style="{StaticResource DarkComboBox}"/>
-                        <TextBlock Text=":" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
+                        <TextBlock Text=":" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
                         <ComboBox x:Name="StartMinCombo" Width="58" Style="{StaticResource DarkComboBox}"/>
-                        <TextBlock Text="至" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="8,0"/>
+                        <TextBlock Text="至" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="8,0"/>
                         <ComboBox x:Name="EndHourCombo" Width="58" Style="{StaticResource DarkComboBox}"/>
-                        <TextBlock Text=":" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
+                        <TextBlock Text=":" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
                         <ComboBox x:Name="EndMinCombo" Width="58" Style="{StaticResource DarkComboBox}"/>
                     </StackPanel>
                 </StackPanel>

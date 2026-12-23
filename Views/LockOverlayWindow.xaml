@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         WindowStyle="None"
         AllowsTransparency="False"
-        Background="#0C1017"
+        Background="{DynamicResource BgCanvas}"
         ResizeMode="NoResize"
         ShowInTaskbar="False"
         ShowActivated="False"
@@ -16,8 +16,8 @@
                       UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
 
-    <Border Background="#0C1017"
-            BorderBrush="#263245"
+    <Border Background="{DynamicResource BgCanvas}"
+            BorderBrush="{DynamicResource BorderSubtle}"
             BorderThickness="1">
         <Grid>
             <StackPanel x:Name="CenterCardPanel"
@@ -26,13 +26,13 @@
                         Margin="28">
                 <Border Width="54" Height="54"
                         CornerRadius="16"
-                        Background="#151E2E"
-                        BorderBrush="#2B3D5B"
+                        Background="{DynamicResource AccentSoftBg}"
+                        BorderBrush="{DynamicResource BorderStrong}"
                         BorderThickness="1.2"
                         HorizontalAlignment="Center"
                         Margin="0,0,0,20">
                     <Path Data="{StaticResource IconLock}"
-                          Stroke="#60A5FA"
+                          Stroke="{DynamicResource AccentText}"
                           StrokeThickness="1.9"
                           StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round"
@@ -53,9 +53,13 @@
                                   Width="15" Height="15"
                                   Stretch="Uniform"
                                   Margin="0,0,8,0"/>
-                            <TextBlock Text="验证并解锁"/>
+                            <TextBlock x:Name="UnlockActionLabel" Text="验证并解锁"/>
                         </StackPanel>
                     </Button>
+
+                    <Button x:Name="CloseTabButton" Content="关闭此标签" Visibility="Collapsed"
+                            Style="{StaticResource SecondaryButton}" Margin="10,0,0,0"
+                            Click="CloseTabButton_Click"/>
 
                     <Button x:Name="MinimizeTargetButton"
                             Style="{StaticResource SecondaryButton}"
@@ -64,7 +68,7 @@
                             Padding="16,10">
                         <StackPanel Orientation="Horizontal">
                             <Path Data="{StaticResource IconMinimize}"
-                                  Stroke="{StaticResource TextPrimary}"
+                                  Stroke="{DynamicResource TextPrimary}"
                                   StrokeThickness="1.8"
                                   StrokeStartLineCap="Round"
                                   Width="13" Height="13"
@@ -74,6 +78,9 @@
                         </StackPanel>
                     </Button>
                 </StackPanel>
+                <TextBlock x:Name="RecoveryStatusText" Visibility="Collapsed"
+                           Foreground="{DynamicResource TextSecondary}" FontSize="12"
+                           Margin="0,10,0,0" HorizontalAlignment="Center"/>
             </StackPanel>
         </Grid>
     </Border>

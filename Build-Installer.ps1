@@ -9,6 +9,7 @@ $issPath = Join-Path $projectDir "installer\AppPrivacyLock.iss"
 
 # Locate Inno Setup 6 ISCC.exe
 $isccCandidates = @(
+    "$env:USERPROFILE\AppData\Local\Programs\Inno Setup 6\ISCC.exe",
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
     "C:\Program Files\Inno Setup 6\ISCC.exe"
@@ -50,8 +51,12 @@ if (-not $SelfContained) {
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $exePath = Join-Path $pubDir "AppPrivacyLock.exe"
+$readerPath = Join-Path $pubDir "AppPrivacyLock-BrowserReader.exe"
+if (-not (Test-Path $readerPath)) {
+    throw "浏览器隔离读取器未生成：$readerPath"
+}
 Write-Host "[2/2] 正在使用 Inno Setup 6 编译安装包..." -ForegroundColor Cyan
-& $iscc "/DAppVersion=$version" "/DSourceExe=$exePath" "/DOutputDir=$outDir" $issPath
+& $iscc "/DAppVersion=$version" "/DSourceExe=$exePath" "/DSourceReader=$readerPath" "/DOutputDir=$outDir" $issPath
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $setupExe = Join-Path $outDir "AppPrivacyLock-Setup-win-x64.exe"

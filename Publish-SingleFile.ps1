@@ -27,5 +27,11 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $exe = Get-Item "$OutputDir\AppPrivacyLock.exe"
+$reader = Get-Item "$OutputDir\AppPrivacyLock-BrowserReader.exe" -ErrorAction SilentlyContinue
+if (-not $reader) {
+    Write-Host "浏览器读取隔离组件未生成。" -ForegroundColor Red
+    exit 1
+}
 Write-Host ""
 Write-Host "✅ 单文件打包完成：$($exe.FullName) ($([Math]::Round($exe.Length / 1KB, 1)) KB)" -ForegroundColor Green
+Write-Host "   浏览器读取组件：$($reader.FullName)" -ForegroundColor Green

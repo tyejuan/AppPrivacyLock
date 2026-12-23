@@ -7,8 +7,8 @@
         MinWidth="860"
         MinHeight="580"
         WindowStartupLocation="CenterScreen"
-        Background="{StaticResource BgCanvas}"
-        Foreground="{StaticResource TextPrimary}">
+        Background="{DynamicResource BgCanvas}"
+        Foreground="{DynamicResource TextPrimary}">
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="220"/>
@@ -17,8 +17,8 @@
 
         <!-- ==================== Left Navigation Sidebar ==================== -->
         <Border Grid.Column="0"
-                Background="{StaticResource BgSidebar}"
-                BorderBrush="{StaticResource BorderSubtle}"
+                Background="{DynamicResource BgSidebar}"
+                BorderBrush="{DynamicResource BorderSubtle}"
                 BorderThickness="0,0,1,0">
             <Grid Margin="14,18,14,16">
                 <Grid.RowDefinitions>
@@ -30,13 +30,7 @@
                 <!-- Brand Identity -->
                 <StackPanel Grid.Row="0" Margin="4,0,4,22">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="38" Height="38" CornerRadius="10">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                    <GradientStop Color="#3B82F6" Offset="0"/>
-                                    <GradientStop Color="#1D4ED8" Offset="1"/>
-                                </LinearGradientBrush>
-                            </Border.Background>
+                        <Border Width="38" Height="38" CornerRadius="10" Background="{DynamicResource AccentPrimary}">
                             <Path Data="{StaticResource IconLock}"
                                   Stroke="White"
                                   StrokeThickness="1.9"
@@ -50,17 +44,17 @@
                             <TextBlock Text="应用隐私锁"
                                        FontSize="15.5"
                                        FontWeight="Bold"
-                                       Foreground="{StaticResource TextPrimary}"/>
+                                       Foreground="{DynamicResource TextPrimary}"/>
                             <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
                                 <Ellipse x:Name="GuardStatusDot"
                                          Width="7" Height="7"
-                                         Fill="{StaticResource SuccessFg}"
+                                         Fill="{DynamicResource SuccessFg}"
                                          VerticalAlignment="Center"
                                          Margin="0,0,6,0"/>
                                 <TextBlock x:Name="GuardStateText"
                                            Text="保护运行中"
                                            FontSize="11.5"
-                                           Foreground="{StaticResource SuccessFg}"/>
+                                           Foreground="{DynamicResource SuccessFg}"/>
                             </StackPanel>
                         </StackPanel>
                     </StackPanel>
@@ -122,7 +116,7 @@
 
                 <!-- Bottom Quick Actions -->
                 <Border Grid.Row="2"
-                        BorderBrush="{StaticResource BorderSubtle}"
+                        BorderBrush="{DynamicResource BorderSubtle}"
                         BorderThickness="0,1,0,0"
                         Padding="0,14,0,0">
                     <StackPanel>
@@ -146,7 +140,7 @@
                             <StackPanel Orientation="Horizontal">
                                 <Path x:Name="ToggleProtectionIcon"
                                       Data="{StaticResource IconPause}"
-                                      Stroke="{StaticResource TextPrimary}" StrokeThickness="1.8"
+                                      Stroke="{DynamicResource TextPrimary}" StrokeThickness="1.8"
                                       StrokeStartLineCap="Round"
                                       Width="13" Height="13" Stretch="Uniform"
                                       Margin="0,0,8,0"/>
@@ -157,7 +151,7 @@
                         <TextBlock x:Name="SidebarHotkeyText"
                                    Text="快捷键：Ctrl + Alt + L"
                                    FontSize="11"
-                                   Foreground="{StaticResource TextMuted}"
+                                   Foreground="{DynamicResource TextMuted}"
                                    HorizontalAlignment="Center"
                                    Margin="0,10,0,0"/>
                     </StackPanel>
@@ -168,12 +162,35 @@
         <!-- ==================== Main Workspace Area ==================== -->
         <Grid Grid.Column="1">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
+            <Border Background="{DynamicResource BgSurface}" BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="0,0,0,1" Padding="22,9">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <TextBlock Text="皮肤" VerticalAlignment="Center" Margin="0,0,8,0"
+                               Foreground="{DynamicResource TextSecondary}"/>
+                    <ComboBox x:Name="AppearanceSkinCombo" Style="{StaticResource DarkComboBox}"
+                              AutomationProperties.Name="皮肤" Width="90" SelectionChanged="Appearance_Changed">
+                        <ComboBoxItem Content="雾蓝"/>
+                        <ComboBoxItem Content="暖岩"/>
+                        <ComboBoxItem Content="烟紫"/>
+                    </ComboBox>
+                    <TextBlock Text="外观" VerticalAlignment="Center" Margin="16,0,8,0"
+                               Foreground="{DynamicResource TextSecondary}"/>
+                    <ComboBox x:Name="AppearanceModeCombo" Style="{StaticResource DarkComboBox}"
+                              AutomationProperties.Name="外观" Width="112" SelectionChanged="Appearance_Changed">
+                        <ComboBoxItem Content="跟随系统"/>
+                        <ComboBoxItem Content="浅色"/>
+                        <ComboBoxItem Content="深色"/>
+                    </ComboBox>
+                </StackPanel>
+            </Border>
+
             <!-- PAGE 1: Protected Apps -->
-            <Grid x:Name="AppsPage" Grid.Row="0" Margin="28,24,28,16">
+            <Grid x:Name="AppsPage" Grid.Row="1" Margin="28,20,28,16">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
@@ -187,20 +204,20 @@
 
                     <StackPanel Grid.Column="0">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="受保护应用" FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                            <TextBlock Text="受保护应用" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
                             <Border x:Name="AppsSummaryBadge"
                                     CornerRadius="10"
-                                    Background="{StaticResource BgSurfaceElevated}"
+                                    Background="{DynamicResource BgSurfaceElevated}"
                                     Padding="9,3"
                                     Margin="10,0,0,0"
                                     VerticalAlignment="Center">
                                 <TextBlock x:Name="AppsSummaryBadgeText"
                                            Text="共 0 个"
                                            FontSize="11.5"
-                                           Foreground="{StaticResource TextSecondary}"/>
+                                           Foreground="{DynamicResource TextSecondary}"/>
                             </Border>
                         </StackPanel>
-                        <TextBlock Text="软件后台继续运行，仅拦截窗口界面展示" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0"/>
+                        <TextBlock Text="软件后台继续运行，仅拦截窗口界面展示" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,4,0,0"/>
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -216,7 +233,7 @@
                                 Click="BrowseExeButton_Click"
                                 Margin="0,0,8,0">
                             <StackPanel Orientation="Horizontal">
-                                <Path Data="{StaticResource IconFolder}" Stroke="{StaticResource TextPrimary}" StrokeThickness="1.6" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                <Path Data="{StaticResource IconFolder}" Stroke="{DynamicResource TextPrimary}" StrokeThickness="1.6" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
                                 <TextBlock Text="选择 .exe" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
@@ -224,7 +241,7 @@
                                 Click="AddTitleLockRuleButton_Click"
                                 ToolTip="按窗口标题关键词锁定单个敏感窗口，无需锁定整个软件">
                             <StackPanel Orientation="Horizontal">
-                                <Path Data="{StaticResource IconTag}" Stroke="#60A5FA" StrokeThickness="1.6" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                <Path Data="{StaticResource IconTag}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.6" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
                                 <TextBlock Text="标题关键词锁" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
@@ -237,17 +254,17 @@
                         Style="{StaticResource Card}"
                         Visibility="Collapsed">
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="360">
-                        <Border Width="56" Height="56" CornerRadius="16" Background="{StaticResource BgSurfaceElevated}" HorizontalAlignment="Center" Margin="0,0,0,16">
-                            <Path Data="{StaticResource IconShield}" Stroke="#60A5FA" StrokeThickness="1.7" Width="26" Height="26" Stretch="Uniform"/>
+                        <Border Width="56" Height="56" CornerRadius="16" Background="{DynamicResource BgSurfaceElevated}" HorizontalAlignment="Center" Margin="0,0,0,16">
+                            <Path Data="{StaticResource IconShield}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" Width="26" Height="26" Stretch="Uniform"/>
                         </Border>
                         <TextBlock Text="暂无受保护的软件"
                                    FontSize="16"
                                    FontWeight="SemiBold"
-                                   Foreground="{StaticResource TextPrimary}"
+                                   Foreground="{DynamicResource TextPrimary}"
                                    HorizontalAlignment="Center"/>
                         <TextBlock Text="从当前正在运行的桌面软件中选择需要保护隐私的应用（例如微信、浏览器、记事本），添加后立即生效。"
                                    FontSize="12.5"
-                                   Foreground="{StaticResource TextSecondary}"
+                                   Foreground="{DynamicResource TextSecondary}"
                                    TextAlignment="Center"
                                    TextWrapping="Wrap"
                                    LineHeight="20"
@@ -270,8 +287,8 @@
                         <ItemsControl x:Name="ProtectedAppsItemsControl">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="{StaticResource BgSurface}"
-                                        BorderBrush="{StaticResource BorderSubtle}"
+                                <Border Background="{DynamicResource BgSurface}"
+                                        BorderBrush="{DynamicResource BorderSubtle}"
                                         BorderThickness="1"
                                         CornerRadius="11"
                                         Padding="15,12"
@@ -289,13 +306,13 @@
                                         <Border Grid.Column="0"
                                                 Width="38" Height="38"
                                                 CornerRadius="9"
-                                                Background="{StaticResource BgSurfaceElevated}"
+                                                Background="{DynamicResource BgSurfaceElevated}"
                                                 Margin="0,0,14,0">
                                             <Grid>
                                                 <TextBlock Text="{Binding InitialLetter}"
                                                            FontSize="15"
                                                            FontWeight="SemiBold"
-                                                           Foreground="#93C5FD"
+                                                           Foreground="{DynamicResource AccentText}"
                                                            HorizontalAlignment="Center"
                                                            VerticalAlignment="Center"/>
                                                 <Image Source="{Binding AppIcon}"
@@ -309,21 +326,21 @@
                                             <TextBlock Text="{Binding DisplayName}"
                                                        FontSize="14"
                                                        FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextPrimary}"
+                                                       Foreground="{DynamicResource TextPrimary}"
                                                        TextTrimming="CharacterEllipsis"/>
                                             <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
                                                 <TextBlock Text="{Binding ProcessName, StringFormat='{}{0}.exe'}"
                                                            FontSize="11.5"
-                                                           Foreground="{StaticResource TextMuted}"
+                                                           Foreground="{DynamicResource TextMuted}"
                                                            ToolTip="{Binding ExecutablePath}"
                                                            VerticalAlignment="Center"/>
                                                 <Border CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
                                                     <Border.Style>
                                                         <Style TargetType="Border">
-                                                            <Setter Property="Background" Value="#182131"/>
+                                                            <Setter Property="Background" Value="{DynamicResource BgSurfaceElevated}"/>
                                                             <Style.Triggers>
                                                                 <DataTrigger Binding="{Binding HasCustomPolicy}" Value="True">
-                                                                    <Setter Property="Background" Value="#172554"/>
+                                                                    <Setter Property="Background" Value="{DynamicResource AccentSoftBg}"/>
                                                                 </DataTrigger>
                                                             </Style.Triggers>
                                                         </Style>
@@ -331,10 +348,10 @@
                                                     <TextBlock Text="{Binding PolicySummaryText}" FontSize="10.5">
                                                         <TextBlock.Style>
                                                             <Style TargetType="TextBlock">
-                                                                <Setter Property="Foreground" Value="{StaticResource TextMuted}"/>
+                                                                <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
                                                                 <Style.Triggers>
                                                                     <DataTrigger Binding="{Binding HasCustomPolicy}" Value="True">
-                                                                        <Setter Property="Foreground" Value="#93C5FD"/>
+                                                                        <Setter Property="Foreground" Value="{DynamicResource AccentText}"/>
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>
@@ -352,13 +369,13 @@
                                                 Margin="0,0,16,0">
                                             <Border.Style>
                                                 <Style TargetType="Border">
-                                                    <Setter Property="Background" Value="#172554"/>
+                                                    <Setter Property="Background" Value="{DynamicResource AccentSoftBg}"/>
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding StatusText}" Value="已解锁">
-                                                            <Setter Property="Background" Value="{StaticResource SuccessBg}"/>
+                                                            <Setter Property="Background" Value="{DynamicResource SuccessBg}"/>
                                                         </DataTrigger>
                                                         <DataTrigger Binding="{Binding StatusText}" Value="已暂停">
-                                                            <Setter Property="Background" Value="{StaticResource BgSurfaceElevated}"/>
+                                                            <Setter Property="Background" Value="{DynamicResource BgSurfaceElevated}"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -366,13 +383,13 @@
                                             <TextBlock Text="{Binding StatusText}" FontSize="11.5" FontWeight="SemiBold">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
-                                                        <Setter Property="Foreground" Value="#60A5FA"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource AccentText}"/>
                                                         <Style.Triggers>
                                                             <DataTrigger Binding="{Binding StatusText}" Value="已解锁">
-                                                                <Setter Property="Foreground" Value="{StaticResource SuccessFg}"/>
+                                                                <Setter Property="Foreground" Value="{DynamicResource SuccessFg}"/>
                                                             </DataTrigger>
                                                             <DataTrigger Binding="{Binding StatusText}" Value="已暂停">
-                                                                <Setter Property="Foreground" Value="{StaticResource TextMuted}"/>
+                                                                <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
@@ -420,15 +437,15 @@
                         <!-- Window Title Keyword Lock Section (shown when rules exist) -->
                         <StackPanel x:Name="TitleLockSection" Margin="0,12,0,4" Visibility="Collapsed">
                             <StackPanel Orientation="Horizontal" Margin="2,0,0,10">
-                                <Path Data="{StaticResource IconTag}" Stroke="#60A5FA" StrokeThickness="1.6" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
-                                <TextBlock Text="窗口标题关键词锁" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
-                                <TextBlock Text="（仅锁包含指定关键词的特定窗口）" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                <Path Data="{StaticResource IconTag}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.6" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                <TextBlock Text="窗口标题关键词锁" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                <TextBlock Text="（仅锁包含指定关键词的特定窗口）" FontSize="11.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="6,0,0,0"/>
                             </StackPanel>
                             <ItemsControl x:Name="TitleLockRulesItemsControl">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Background="{StaticResource BgSurface}"
-                                                BorderBrush="{StaticResource BorderSubtle}"
+                                        <Border Background="{DynamicResource BgSurface}"
+                                                BorderBrush="{DynamicResource BorderSubtle}"
                                                 BorderThickness="1"
                                                 CornerRadius="10"
                                                 Padding="14,10"
@@ -440,8 +457,8 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                                    <TextBlock Text="{Binding SummaryText}" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                                    <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                                                    <TextBlock Text="{Binding SummaryText}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                                 </StackPanel>
                                                 <CheckBox Grid.Column="1"
                                                           Style="{StaticResource ToggleSwitch}"
@@ -474,7 +491,7 @@
             </Grid>
 
             <!-- PAGE 1.5: Dual-Engine Web Guard (Privacy Lock + Hard Blocklist) -->
-            <Grid x:Name="WebPage" Grid.Row="0" Visibility="Hidden" Margin="28,24,28,16">
+            <Grid x:Name="WebPage" Grid.Row="1" Visibility="Hidden" Margin="28,20,28,16">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -488,12 +505,12 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="网页守卫" FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                            <Border CornerRadius="10" Background="{StaticResource BgSurfaceElevated}" Padding="9,3" Margin="10,0,0,0" VerticalAlignment="Center">
-                                <TextBlock x:Name="WebSummaryBadgeText" Text="共 0 条规则" FontSize="11.5" Foreground="{StaticResource TextSecondary}"/>
+                            <TextBlock Text="网页守卫" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                            <Border CornerRadius="10" Background="{DynamicResource BgSurfaceElevated}" Padding="9,3" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="WebSummaryBadgeText" Text="共 0 条规则" FontSize="11.5" Foreground="{DynamicResource TextSecondary}"/>
                             </Border>
                         </StackPanel>
-                        <TextBlock Text="双引擎管控：免插件网页隐私锁（支持无痕）+ Chrome/Edge/Firefox 官方底层强力屏蔽" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0"/>
+                        <TextBlock Text="双引擎管控：免插件网页隐私锁（支持无痕）+ Chrome/Edge/Firefox 官方底层强力屏蔽" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,4,0,0"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Style="{StaticResource PrimaryButton}" Click="AddOpenWebTabButton_Click" Margin="0,0,8,0">
@@ -504,7 +521,7 @@
                         </Button>
                         <Button Style="{StaticResource SecondaryButton}" Click="AddWebRuleButton_Click" Margin="0,0,8,0">
                             <StackPanel Orientation="Horizontal">
-                                <Path Data="{StaticResource IconPlus}" Stroke="{StaticResource TextPrimary}" StrokeThickness="2" StrokeStartLineCap="Round" Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0"/>
+                                <Path Data="{StaticResource IconPlus}" Stroke="{DynamicResource TextPrimary}" StrokeThickness="2" StrokeStartLineCap="Round" Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0"/>
                                 <TextBlock Text="手动添加规则" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
@@ -512,7 +529,7 @@
                                 Click="OpenExtensionFolderButton_Click"
                                 ToolTip="打开配套 Chrome / Edge 扩展目录（原生隐藏后台标签标题与网站图标）">
                             <StackPanel Orientation="Horizontal">
-                                <Path Data="{StaticResource IconFolder}" Stroke="#60A5FA" StrokeThickness="1.6" Width="13" Height="13" Stretch="Uniform" Margin="0,0,5,0"/>
+                                <Path Data="{StaticResource IconFolder}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.6" Width="13" Height="13" Stretch="Uniform" Margin="0,0,5,0"/>
                                 <TextBlock Text="配套扩展" FontSize="12" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
@@ -528,9 +545,9 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="启用网页监控与屏蔽总开关" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
-                                <Border x:Name="WebPolicyBadge" CornerRadius="8" Background="{StaticResource BgSurfaceElevated}" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="WebPolicyStatusText" Text="策略同步就绪" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                <TextBlock Text="启用网页监控与屏蔽总开关" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                <Border x:Name="WebPolicyBadge" CornerRadius="8" Background="{DynamicResource BgSurfaceElevated}" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="WebPolicyStatusText" Text="策略同步就绪" FontSize="11" Foreground="{DynamicResource TextSecondary}"/>
                                 </Border>
                             </StackPanel>
                             <CheckBox x:Name="WebGuardEnabledCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
@@ -542,8 +559,8 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="免插件隐藏后台敏感标签页标题（方案 1 · 鼠标穿透遮罩条）" FontSize="12.5" Foreground="{StaticResource TextPrimary}"/>
-                                <TextBlock Text="切走敏感标签页后自动遮盖其标签栏标题文字，不影响点击切回（如需连网站图标一并伪装可加载右上角「配套扩展」）" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                <TextBlock Text="免插件隐藏后台敏感标签页标题（方案 1 · 鼠标穿透遮罩条）" FontSize="12.5" Foreground="{DynamicResource TextPrimary}"/>
+                                <TextBlock Text="切走敏感标签页后自动遮盖其标签栏标题文字，不影响点击切回（如需连网站图标一并伪装可加载右上角「配套扩展」）" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                             </StackPanel>
                             <CheckBox x:Name="HideSensitiveTabTitlesCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
                         </Grid>
@@ -556,9 +573,9 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="记录网页访问审计日志（DPAPI 加密）" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="0" Text="记录网页访问审计日志（DPAPI 加密）" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
                             <CheckBox x:Name="EnableWebAuditCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
-                            <TextBlock Grid.Column="3" Text="为硬屏蔽启用 hosts 域名兜底" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="3" Text="为硬屏蔽启用 hosts 域名兜底" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
                             <CheckBox x:Name="UseHostsFallbackCheckBox" Grid.Column="4" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
                         </Grid>
                     </StackPanel>
@@ -567,12 +584,12 @@
                 <!-- Web Rules Empty State -->
                 <Border x:Name="WebEmptyStatePanel" Grid.Row="2" Style="{StaticResource Card}" Visibility="Collapsed">
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="400">
-                        <Border Width="52" Height="52" CornerRadius="14" Background="{StaticResource BgSurfaceElevated}" HorizontalAlignment="Center" Margin="0,0,0,14">
-                            <Path Data="{StaticResource IconGlobe}" Stroke="#60A5FA" StrokeThickness="1.7" Width="24" Height="24" Stretch="Uniform"/>
+                        <Border Width="52" Height="52" CornerRadius="14" Background="{DynamicResource BgSurfaceElevated}" HorizontalAlignment="Center" Margin="0,0,0,14">
+                            <Path Data="{StaticResource IconGlobe}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" Width="24" Height="24" Stretch="Uniform"/>
                         </Border>
-                        <TextBlock Text="暂无网页隐私锁或屏蔽规则" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" HorizontalAlignment="Center"/>
+                        <TextBlock Text="暂无网页隐私锁或屏蔽规则" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" HorizontalAlignment="Center"/>
                         <TextBlock Text="添加邮箱、网盘、财务后台等敏感域名启用「网页隐私锁」（访问时弹密码/Hello）；或添加娱乐/危险网站启用「强力屏蔽」（官方底层零闪屏阻断）。"
-                                   FontSize="12" Foreground="{StaticResource TextSecondary}" TextAlignment="Center" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,18"/>
+                                   FontSize="12" Foreground="{DynamicResource TextSecondary}" TextAlignment="Center" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,18"/>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                             <Button Style="{StaticResource PrimaryButton}" Click="AddOpenWebTabButton_Click" Padding="15,9" Margin="0,0,10,0">
                                 <StackPanel Orientation="Horizontal">
@@ -582,7 +599,7 @@
                             </Button>
                             <Button Style="{StaticResource SecondaryButton}" Click="AddWebRuleButton_Click" Padding="15,9">
                                 <StackPanel Orientation="Horizontal">
-                                    <Path Data="{StaticResource IconPlus}" Stroke="{StaticResource TextPrimary}" StrokeThickness="2" StrokeStartLineCap="Round" Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0"/>
+                                    <Path Data="{StaticResource IconPlus}" Stroke="{DynamicResource TextPrimary}" StrokeThickness="2" StrokeStartLineCap="Round" Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0"/>
                                     <TextBlock Text="手动输入规则"/>
                                 </StackPanel>
                             </Button>
@@ -595,8 +612,8 @@
                     <ItemsControl x:Name="WebRulesItemsControl">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="{StaticResource BgSurface}"
-                                        BorderBrush="{StaticResource BorderSubtle}"
+                                <Border Background="{DynamicResource BgSurface}"
+                                        BorderBrush="{DynamicResource BorderSubtle}"
                                         BorderThickness="1"
                                         CornerRadius="11"
                                         Padding="15,12"
@@ -614,16 +631,16 @@
                                                 <Border CornerRadius="6" Padding="7,2" Margin="0,0,8,0" VerticalAlignment="Center">
                                                     <Border.Style>
                                                         <Style TargetType="Border">
-                                                            <Setter Property="Background" Value="#172554"/>
+                                                            <Setter Property="Background" Value="{DynamicResource AccentSoftBg}"/>
                                                             <Style.Triggers>
                                                                 <DataTrigger Binding="{Binding Mode}" Value="HardBlock">
-                                                                    <Setter Property="Background" Value="{StaticResource DangerBg}"/>
+                                                                    <Setter Property="Background" Value="{DynamicResource DangerBg}"/>
                                                                 </DataTrigger>
                                                                 <DataTrigger Binding="{Binding Mode}" Value="DirectIntercept">
-                                                                    <Setter Property="Background" Value="{StaticResource WarnBg}"/>
+                                                                    <Setter Property="Background" Value="{DynamicResource WarnBg}"/>
                                                                 </DataTrigger>
                                                                 <DataTrigger Binding="{Binding Mode}" Value="MonitorAlertOnly">
-                                                                    <Setter Property="Background" Value="{StaticResource SuccessBg}"/>
+                                                                    <Setter Property="Background" Value="{DynamicResource SuccessBg}"/>
                                                                 </DataTrigger>
                                                             </Style.Triggers>
                                                         </Style>
@@ -631,35 +648,35 @@
                                                     <TextBlock Text="{Binding ModeBadgeText}" FontSize="10.5" FontWeight="SemiBold">
                                                         <TextBlock.Style>
                                                             <Style TargetType="TextBlock">
-                                                                <Setter Property="Foreground" Value="#93C5FD"/>
+                                                                <Setter Property="Foreground" Value="{DynamicResource AccentText}"/>
                                                                 <Style.Triggers>
                                                                     <DataTrigger Binding="{Binding Mode}" Value="HardBlock">
-                                                                        <Setter Property="Foreground" Value="{StaticResource DangerFg}"/>
+                                                                        <Setter Property="Foreground" Value="{DynamicResource DangerFg}"/>
                                                                     </DataTrigger>
                                                                     <DataTrigger Binding="{Binding Mode}" Value="DirectIntercept">
-                                                                        <Setter Property="Foreground" Value="{StaticResource WarnFg}"/>
+                                                                        <Setter Property="Foreground" Value="{DynamicResource WarnFg}"/>
                                                                     </DataTrigger>
                                                                     <DataTrigger Binding="{Binding Mode}" Value="MonitorAlertOnly">
-                                                                        <Setter Property="Foreground" Value="{StaticResource SuccessFg}"/>
+                                                                        <Setter Property="Foreground" Value="{DynamicResource SuccessFg}"/>
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>
                                                         </TextBlock.Style>
                                                     </TextBlock>
                                                 </Border>
-                                                <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
-                                                <TextBlock Text="{Binding Pattern}" FontSize="12" Foreground="#93C5FD" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding Pattern}" FontSize="12" Foreground="{DynamicResource AccentText}" Margin="10,0,0,0" VerticalAlignment="Center"/>
                                             </StackPanel>
-                                            <TextBlock Text="{Binding DetailSummaryText}" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,4,0,0"/>
+                                            <TextBlock Text="{Binding DetailSummaryText}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
                                         </StackPanel>
 
                                         <Border Grid.Column="1" CornerRadius="10" Padding="9,3" VerticalAlignment="Center" Margin="0,0,12,0">
                                             <Border.Style>
                                                 <Style TargetType="Border">
-                                                    <Setter Property="Background" Value="{StaticResource BgSurfaceElevated}"/>
+                                                    <Setter Property="Background" Value="{DynamicResource BgSurfaceElevated}"/>
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding IsTemporarilyAllowed}" Value="True">
-                                                            <Setter Property="Background" Value="{StaticResource WarnBg}"/>
+                                                            <Setter Property="Background" Value="{DynamicResource WarnBg}"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -667,10 +684,10 @@
                                             <TextBlock Text="{Binding StatusBadgeText}" FontSize="11" FontWeight="SemiBold">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
-                                                        <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
                                                         <Style.Triggers>
                                                             <DataTrigger Binding="{Binding IsTemporarilyAllowed}" Value="True">
-                                                                <Setter Property="Foreground" Value="{StaticResource WarnFg}"/>
+                                                                <Setter Property="Foreground" Value="{DynamicResource WarnFg}"/>
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
@@ -718,15 +735,15 @@
             </Grid>
 
             <!-- PAGE 2: Lock & Authentication Settings -->
-            <ScrollViewer x:Name="SettingsPage" Grid.Row="0" Visibility="Hidden" VerticalScrollBarVisibility="Auto" Padding="28,24,28,16">
+            <ScrollViewer x:Name="SettingsPage" Grid.Row="1" Visibility="Hidden" VerticalScrollBarVisibility="Auto" Padding="28,20,28,16">
                 <StackPanel MaxWidth="680" HorizontalAlignment="Left">
-                    <TextBlock Text="锁定与验证" FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                    <TextBlock Text="自定义界面隐藏方式、Windows Hello 解锁与自动重锁策略" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,20"/>
+                    <TextBlock Text="锁定与验证" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                    <TextBlock Text="自定义界面隐藏方式、Windows Hello 解锁与自动重锁策略" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,4,0,20"/>
 
                     <!-- Card 1: Lock Mode -->
                     <Border Style="{StaticResource Card}" Margin="0,0,0,16">
                         <StackPanel>
-                            <TextBlock Text="界面锁定方式" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,12"/>
+                            <TextBlock Text="界面锁定方式" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,12"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -741,14 +758,14 @@
                                              Checked="LockModeRadio_Changed">
                                     <StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                            <Path Data="{StaticResource IconEyeOff}" Stroke="#60A5FA" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="16" Height="16" Stretch="Uniform" Margin="0,0,8,0"/>
-                                            <TextBlock Text="最小化拦截" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                            <Border Background="{StaticResource AccentSoftBg}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                                <TextBlock Text="推荐" FontSize="10.5" Foreground="#93C5FD"/>
+                                            <Path Data="{StaticResource IconEyeOff}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="16" Height="16" Stretch="Uniform" Margin="0,0,8,0"/>
+                                            <TextBlock Text="最小化拦截" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                                            <Border Background="{DynamicResource AccentSoftBg}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="推荐" FontSize="10.5" Foreground="{DynamicResource AccentText}"/>
                                             </Border>
                                         </StackPanel>
                                         <TextBlock Text="DWM 零透明隐身 + 自动最小化，切回或点托盘零闪屏直接弹解锁框，连缩略图预览都防窥。"
-                                                   FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" LineHeight="18"/>
+                                                   FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" LineHeight="18"/>
                                     </StackPanel>
                                 </RadioButton>
 
@@ -759,11 +776,11 @@
                                              Checked="LockModeRadio_Changed">
                                     <StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                            <Path Data="{StaticResource IconLayers}" Stroke="#60A5FA" StrokeThickness="1.7" StrokeLineJoin="Round" Width="16" Height="16" Stretch="Uniform" Margin="0,0,8,0"/>
-                                            <TextBlock Text="实时遮罩覆盖" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                            <Path Data="{StaticResource IconLayers}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" StrokeLineJoin="Round" Width="16" Height="16" Stretch="Uniform" Margin="0,0,8,0"/>
+                                            <TextBlock Text="实时遮罩覆盖" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
                                         </StackPanel>
                                         <TextBlock Text="窗口留在原位，上方精准贴合覆盖隐私遮罩并禁用点击，点击遮罩按钮即可解锁。"
-                                                   FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" LineHeight="18"/>
+                                                   FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" LineHeight="18"/>
                                     </StackPanel>
                                 </RadioButton>
                             </Grid>
@@ -778,9 +795,9 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="身份验证方式" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
-                                <Border Grid.Column="1" Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="10,4">
-                                    <TextBlock x:Name="HelloStatusText" Text="正在检测 Windows Hello..." FontSize="11.5" Foreground="#93C5FD"/>
+                                <TextBlock Grid.Column="0" Text="身份验证方式" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                <Border Grid.Column="1" Background="{DynamicResource BgInput}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="10,4">
+                                    <TextBlock x:Name="HelloStatusText" Text="正在检测 Windows Hello..." FontSize="11.5" Foreground="{DynamicResource AccentText}"/>
                                 </Border>
                             </Grid>
 
@@ -790,8 +807,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="启用 Windows Hello 解锁" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="支持指纹、人脸识别与系统 PIN 快捷验证" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="启用 Windows Hello 解锁" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="支持指纹、人脸识别与系统 PIN 快捷验证" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="EnableHelloCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="SettingCheckBox_Changed"/>
                             </Grid>
@@ -802,8 +819,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="弹出解锁框时自动唤起 Windows Hello" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="无需手动点击按钮，直接刷脸或按指纹" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="弹出解锁框时自动唤起 Windows Hello" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="无需手动点击按钮，直接刷脸或按指纹" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="AutoHelloCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="SettingCheckBox_Changed"/>
                             </Grid>
@@ -811,19 +828,19 @@
                             <StackPanel Orientation="Horizontal">
                                 <Button x:Name="PasswordButton" Style="{StaticResource SecondaryButton}" Click="PasswordButton_Click" Margin="0,0,10,0">
                                     <StackPanel Orientation="Horizontal">
-                                        <Path Data="{StaticResource IconKey}" Stroke="{StaticResource TextPrimary}" StrokeThickness="1.7" StrokeLineJoin="Round" Width="14" Height="14" Stretch="Uniform" Margin="0,0,8,0"/>
+                                        <Path Data="{StaticResource IconKey}" Stroke="{DynamicResource TextPrimary}" StrokeThickness="1.7" StrokeLineJoin="Round" Width="14" Height="14" Stretch="Uniform" Margin="0,0,8,0"/>
                                         <TextBlock x:Name="PasswordButtonLabel" Text="设置独立密码"/>
                                     </StackPanel>
                                 </Button>
                                 <Button x:Name="RecoveryKeyButton" Style="{StaticResource SecondaryButton}" Click="RecoveryKeyButton_Click" Margin="0,0,10,0">
                                     <StackPanel Orientation="Horizontal">
-                                        <Path Data="{StaticResource IconShieldCheck}" Stroke="#FBBF24" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,8,0"/>
+                                        <Path Data="{StaticResource IconShieldCheck}" Stroke="{DynamicResource WarnFg}" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,8,0"/>
                                         <TextBlock x:Name="RecoveryKeyButtonLabel" Text="生成应急恢复密钥"/>
                                     </StackPanel>
                                 </Button>
                                 <Button Style="{StaticResource SecondaryButton}" Click="TestHelloButton_Click">
                                     <StackPanel Orientation="Horizontal">
-                                        <Path Data="{StaticResource IconFingerprint}" Stroke="#60A5FA" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="15" Height="15" Stretch="Uniform" Margin="0,0,8,0"/>
+                                        <Path Data="{StaticResource IconFingerprint}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="15" Height="15" Stretch="Uniform" Margin="0,0,8,0"/>
                                         <TextBlock Text="测试 Windows Hello"/>
                                     </StackPanel>
                                 </Button>
@@ -834,7 +851,7 @@
                     <!-- Card 3: Auto Relock & Startup -->
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
-                            <TextBlock Text="自动重锁与后台运行" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,14"/>
+                            <TextBlock Text="自动重锁与后台运行" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,14"/>
 
                             <Grid Margin="0,0,0,14">
                                 <Grid.ColumnDefinitions>
@@ -842,8 +859,8 @@
                                     <ColumnDefinition Width="150"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                    <TextBlock Text="切走或空闲超时自动重锁" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="离开受保护软件或电脑无操作达到时长后自动重新上锁" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="切走或空闲超时自动重锁" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="离开受保护软件或电脑无操作达到时长后自动重新上锁" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <ComboBox x:Name="AutoRelockCombo"
                                           Grid.Column="1"
@@ -863,7 +880,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="目标窗口最小化后自动重锁" FontSize="13.5" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="0" Text="目标窗口最小化后自动重锁" FontSize="13.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
                                 <CheckBox x:Name="RelockMinimizeCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="SettingCheckBox_Changed"/>
                             </Grid>
 
@@ -872,7 +889,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="系统锁屏 (Win + L) 时立即锁定全部软件" FontSize="13.5" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="0" Text="系统锁屏 (Win + L) 时立即锁定全部软件" FontSize="13.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
                                 <CheckBox x:Name="RelockSessionCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="SettingCheckBox_Changed"/>
                             </Grid>
 
@@ -881,7 +898,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="关闭主窗口时隐藏至系统托盘继续保护" FontSize="13.5" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="0" Text="关闭主窗口时隐藏至系统托盘继续保护" FontSize="13.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
                                 <CheckBox x:Name="MinimizeToTrayCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="SettingCheckBox_Changed"/>
                             </Grid>
 
@@ -891,8 +908,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                    <TextBlock Text="全局一键锁屏快捷键" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="点击输入框后按下任意组合键即可自定义（支持 Ctrl / Alt / Shift）" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="全局一键锁屏快捷键" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="点击输入框后按下任意组合键即可自定义（支持 Ctrl / Alt / Shift）" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBox x:Name="HotkeyRecorderBox"
@@ -920,8 +937,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="老板键增强：一键锁屏时同步最小化桌面其他窗口" FontSize="13" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="瞬间清屏，除锁住受保护应用外同时最小化其他打开的窗口" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="老板键增强：一键锁屏时同步最小化桌面其他窗口" FontSize="13" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="瞬间清屏，除锁住受保护应用外同时最小化其他打开的窗口" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="BossKeyMinimizeCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="SettingCheckBox_Changed"/>
                             </Grid>
@@ -932,8 +949,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="老板键增强：一键锁屏时同步将系统音量静音" FontSize="13" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="调用系统底层音频接口幂等静音（若已静音则保持静音，不会误开声音）" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="老板键增强：一键锁屏时同步将系统音量静音" FontSize="13" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="调用系统底层音频接口幂等静音（若已静音则保持静音，不会误开声音）" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="BossKeyMuteCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="SettingCheckBox_Changed"/>
                             </Grid>
@@ -944,8 +961,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="开机自动启动并静默后台保护" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock x:Name="AutoStartHintText" Text="管理员模式下自动使用免 UAC 计划任务静默拉起" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="开机自动启动并静默后台保护" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock x:Name="AutoStartHintText" Text="管理员模式下自动使用免 UAC 计划任务静默拉起" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="StartWithWindowsCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="StartWithWindowsCheckBox_Click"/>
                             </Grid>
@@ -961,38 +978,38 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Path Data="{StaticResource IconClock}" Stroke="#60A5FA" StrokeThickness="1.7" Width="15" Height="15" Stretch="Uniform" Margin="0,0,8,0"/>
-                                    <TextBlock Text="定时守护日程（分时段自动开启）" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
-                                    <Border x:Name="ScheduleStatusBadge" CornerRadius="8" Background="{StaticResource BgSurfaceElevated}" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock x:Name="ScheduleStatusText" Text="全天候生效" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                    <Path Data="{StaticResource IconClock}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" Width="15" Height="15" Stretch="Uniform" Margin="0,0,8,0"/>
+                                    <TextBlock Text="定时守护日程（分时段自动开启）" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                    <Border x:Name="ScheduleStatusBadge" CornerRadius="8" Background="{DynamicResource BgSurfaceElevated}" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ScheduleStatusText" Text="全天候生效" FontSize="11" Foreground="{DynamicResource TextSecondary}"/>
                                     </Border>
                                 </StackPanel>
                                 <CheckBox x:Name="EnableScheduleCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="ScheduleSetting_Changed"/>
                             </Grid>
 
                             <TextBlock Text="关闭时 7×24 全天候守护；开启后仅在设定的星期与时间段内自动锁屏并激活网页屏蔽，支持跨午夜时段（如 22:00 - 07:00）。"
-                                       FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                                       FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,12"/>
 
                             <StackPanel x:Name="ScheduleDetailPanel">
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                                    <TextBlock Text="生效星期：" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <CheckBox x:Name="DayMonCheck" Content="一" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
-                                    <CheckBox x:Name="DayTueCheck" Content="二" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
-                                    <CheckBox x:Name="DayWedCheck" Content="三" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
-                                    <CheckBox x:Name="DayThuCheck" Content="四" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
-                                    <CheckBox x:Name="DayFriCheck" Content="五" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
-                                    <CheckBox x:Name="DaySatCheck" Content="六" Foreground="{StaticResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
-                                    <CheckBox x:Name="DaySunCheck" Content="日" Foreground="{StaticResource TextPrimary}" Click="ScheduleSetting_Changed"/>
+                                    <TextBlock Text="生效星期：" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <CheckBox x:Name="DayMonCheck" Content="一" Foreground="{DynamicResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DayTueCheck" Content="二" Foreground="{DynamicResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DayWedCheck" Content="三" Foreground="{DynamicResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DayThuCheck" Content="四" Foreground="{DynamicResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DayFriCheck" Content="五" Foreground="{DynamicResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DaySatCheck" Content="六" Foreground="{DynamicResource TextPrimary}" Margin="0,0,10,0" Click="ScheduleSetting_Changed"/>
+                                    <CheckBox x:Name="DaySunCheck" Content="日" Foreground="{DynamicResource TextPrimary}" Click="ScheduleSetting_Changed"/>
                                 </StackPanel>
 
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="守护时段：" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Text="守护时段：" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                     <ComboBox x:Name="ScheduleStartHourCombo" Width="64" Style="{StaticResource DarkComboBox}" SelectionChanged="ScheduleCombo_SelectionChanged"/>
-                                    <TextBlock Text=":" FontSize="14" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="5,0"/>
+                                    <TextBlock Text=":" FontSize="14" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="5,0"/>
                                     <ComboBox x:Name="ScheduleStartMinCombo" Width="64" Style="{StaticResource DarkComboBox}" SelectionChanged="ScheduleCombo_SelectionChanged"/>
-                                    <TextBlock Text="至" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="12,0"/>
+                                    <TextBlock Text="至" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="12,0"/>
                                     <ComboBox x:Name="ScheduleEndHourCombo" Width="64" Style="{StaticResource DarkComboBox}" SelectionChanged="ScheduleCombo_SelectionChanged"/>
-                                    <TextBlock Text=":" FontSize="14" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="5,0"/>
+                                    <TextBlock Text=":" FontSize="14" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="5,0"/>
                                     <ComboBox x:Name="ScheduleEndMinCombo" Width="64" Style="{StaticResource DarkComboBox}" SelectionChanged="ScheduleCombo_SelectionChanged"/>
                                 </StackPanel>
                             </StackPanel>
@@ -1002,25 +1019,25 @@
                     <!-- Card 5: Portable Encrypted Backup & Update Check -->
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
-                            <TextBlock Text="配置迁移与版本更新" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
+                            <TextBlock Text="配置迁移与版本更新" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,6"/>
                             <TextBlock Text="支持将受保护应用、网页规则与日程策略加密导出为 .aplk 文件跨电脑迁移（AES-256-GCM 独立口令加密）；或只读检查 GitHub 最新版本。"
-                                       FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" LineHeight="18" Margin="0,0,0,14"/>
+                                       FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" LineHeight="18" Margin="0,0,0,14"/>
                             <StackPanel Orientation="Horizontal">
                                 <Button Style="{StaticResource SecondaryButton}" Click="ExportBackupButton_Click" Margin="0,0,10,0">
                                     <StackPanel Orientation="Horizontal">
-                                        <Path Data="{StaticResource IconUpload}" Stroke="#60A5FA" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                        <Path Data="{StaticResource IconUpload}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
                                         <TextBlock Text="加密导出 (.aplk)"/>
                                     </StackPanel>
                                 </Button>
                                 <Button Style="{StaticResource SecondaryButton}" Click="ImportBackupButton_Click" Margin="0,0,10,0">
                                     <StackPanel Orientation="Horizontal">
-                                        <Path Data="{StaticResource IconDownload}" Stroke="#34D399" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                        <Path Data="{StaticResource IconDownload}" Stroke="{DynamicResource SuccessFg}" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
                                         <TextBlock Text="加密导入 (.aplk)"/>
                                     </StackPanel>
                                 </Button>
                                 <Button x:Name="CheckUpdateButton" Style="{StaticResource SecondaryButton}" Click="CheckUpdateButton_Click">
                                     <StackPanel Orientation="Horizontal">
-                                        <Path Data="{StaticResource IconRefresh}" Stroke="{StaticResource TextPrimary}" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
+                                        <Path Data="{StaticResource IconRefresh}" Stroke="{DynamicResource TextPrimary}" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0"/>
                                         <TextBlock x:Name="CheckUpdateButtonLabel" Text="检查 GitHub 新版本"/>
                                     </StackPanel>
                                 </Button>
@@ -1031,23 +1048,23 @@
             </ScrollViewer>
 
             <!-- PAGE 3: Self-Protection & Security -->
-            <ScrollViewer x:Name="SecurityPage" Grid.Row="0" Visibility="Hidden" VerticalScrollBarVisibility="Auto" Padding="28,24,28,16">
+            <ScrollViewer x:Name="SecurityPage" Grid.Row="1" Visibility="Hidden" VerticalScrollBarVisibility="Auto" Padding="28,20,28,16">
                 <StackPanel MaxWidth="680" HorizontalAlignment="Left">
-                    <TextBlock Text="软件自我保护" FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                    <TextBlock Text="防止他人绕过、右键退出、修改配置或强行结束进程" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,18"/>
+                    <TextBlock Text="软件自我保护" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                    <TextBlock Text="防止他人绕过、右键退出、修改配置或强行结束进程" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,4,0,18"/>
 
                     <!-- Always-On Data Protection Trust Banner -->
-                    <Border Background="{StaticResource SuccessBg}"
-                            BorderBrush="{StaticResource SuccessBorder}"
+                    <Border Background="{DynamicResource SuccessBg}"
+                            BorderBrush="{DynamicResource SuccessBorder}"
                             BorderThickness="1"
                             CornerRadius="10"
                             Padding="14,11"
                             Margin="0,0,0,16">
                         <StackPanel Orientation="Horizontal">
-                            <Path Data="{StaticResource IconShieldCheck}" Stroke="{StaticResource SuccessFg}" StrokeThickness="1.8" Width="18" Height="18" Stretch="Uniform" Margin="0,0,10,0"/>
+                            <Path Data="{StaticResource IconShieldCheck}" Stroke="{DynamicResource SuccessFg}" StrokeThickness="1.8" Width="18" Height="18" Stretch="Uniform" Margin="0,0,10,0"/>
                             <TextBlock Text="已内置防篡改防护：DPAPI 加密配置 + 注册表双备份自恢复 + 运行期防删文件锁 + 连续错密阶梯冷却"
                                        FontSize="12.5"
-                                       Foreground="#A7F3D0"
+                                       Foreground="{DynamicResource SuccessFg}"
                                        TextWrapping="Wrap"
                                        VerticalAlignment="Center"/>
                         </StackPanel>
@@ -1062,13 +1079,13 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="开启自我保护总开关" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="右键退出、暂停保护、移除软件或修改核心选项均必须验证身份" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0"/>
+                                    <TextBlock Text="开启自我保护总开关" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="右键退出、暂停保护、移除软件或修改核心选项均必须验证身份" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,3,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="EnableSelfProtectCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="EnableSelfProtectCheckBox_Click"/>
                             </Grid>
 
-                            <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,0,0,14"/>
+                            <Border Height="1" Background="{DynamicResource BorderSubtle}" Margin="0,0,0,14"/>
 
                             <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
@@ -1076,8 +1093,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="启动本程序时必须验证密码 / Windows Hello" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="双击启动或唤醒后台实例时先验证，未通过则拒绝进入" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="启动本程序时必须验证密码 / Windows Hello" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="双击启动或唤醒后台实例时先验证，未通过则拒绝进入" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="RequireAuthStartupCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="RequireAuthStartupCheckBox_Click"/>
                             </Grid>
@@ -1088,8 +1105,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="从托盘打开主设置界面需验证身份" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="防止旁人从托盘进入设置面板关闭保护" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="从托盘打开主设置界面需验证身份" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="防止旁人从托盘进入设置面板关闭保护" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="RequireAuthSettingsCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="RequireAuthSettingsCheckBox_Click"/>
                             </Grid>
@@ -1100,8 +1117,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="双进程看门狗守护" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="若主进程被异常强杀，约 200ms 内静默重启并立即重锁全部软件" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="双进程看门狗守护" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="若主进程被异常强杀，约 200ms 内静默重启并立即重锁全部软件" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="EnableWatchdogCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="WatchdogCheckBox_Click"/>
                             </Grid>
@@ -1117,19 +1134,19 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="SYSTEM 系统守护服务" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                    <Border Background="{StaticResource AccentSoftBg}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock Text="免驱动签名 / 推荐" FontSize="10.5" Foreground="#93C5FD"/>
+                                    <TextBlock Text="SYSTEM 系统守护服务" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                                    <Border Background="{DynamicResource AccentSoftBg}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock Text="免驱动签名 / 推荐" FontSize="10.5" Foreground="{DynamicResource AccentText}"/>
                                     </Border>
                                 </StackPanel>
-                                <Border x:Name="SystemServiceBadge" Grid.Column="1" CornerRadius="10" Background="{StaticResource BgSurfaceElevated}" Padding="10,4">
-                                    <TextBlock x:Name="SystemServiceStatusText" Text="检测中..." FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}"/>
+                                <Border x:Name="SystemServiceBadge" Grid.Column="1" CornerRadius="10" Background="{DynamicResource BgSurfaceElevated}" Padding="10,4">
+                                    <TextBlock x:Name="SystemServiceStatusText" Text="检测中..." FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}"/>
                                 </Border>
                             </Grid>
 
                             <TextBlock Text="以 NT AUTHORITY\SYSTEM 权限在系统后台守护：普通用户无法强杀服务、开机登录自动拉起、支持跨会话恢复，并在 ProgramData 托管第三份加密备份（0 蓝屏、低杀软误报）。"
                                        FontSize="12"
-                                       Foreground="{StaticResource TextSecondary}"
+                                       Foreground="{DynamicResource TextSecondary}"
                                        TextWrapping="Wrap"
                                        LineHeight="18"
                                        Margin="0,0,0,14"/>
@@ -1148,7 +1165,7 @@
 
                                 <Button x:Name="UninstallSystemServiceButton"
                                         Style="{StaticResource SecondaryButton}"
-                                        Foreground="{StaticResource DangerFg}"
+                                        Foreground="{DynamicResource DangerFg}"
                                         Click="UninstallSystemServiceButton_Click"
                                         Padding="14,8"
                                         Visibility="Collapsed">
@@ -1166,9 +1183,9 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="高级防对抗与运行权限" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
-                                <Border x:Name="PrivilegeBadge" Grid.Column="1" CornerRadius="10" Background="{StaticResource WarnBg}" Padding="10,4">
-                                    <TextBlock x:Name="PrivilegeBadgeText" Text="普通权限" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource WarnFg}"/>
+                                <TextBlock Grid.Column="0" Text="高级防对抗与运行权限" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                <Border x:Name="PrivilegeBadge" Grid.Column="1" CornerRadius="10" Background="{DynamicResource WarnBg}" Padding="10,4">
+                                    <TextBlock x:Name="PrivilegeBadgeText" Text="普通权限" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource WarnFg}"/>
                                 </Border>
                             </Grid>
 
@@ -1178,8 +1195,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="锁定任务管理器 / 进程管理工具" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="拦截 Taskmgr / ProcessHacker 等窗口（需以管理员身份运行生效）" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="锁定任务管理器 / 进程管理工具" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="拦截 Taskmgr / ProcessHacker 等窗口（需以管理员身份运行生效）" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <CheckBox x:Name="ProtectTaskMgrCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="ProtectTaskMgrCheckBox_Click"/>
                             </Grid>
@@ -1191,12 +1208,12 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="进程 DACL 防结束" FontSize="13.5" Foreground="{StaticResource TextPrimary}"/>
-                                        <Border Background="{StaticResource WarnBg}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                            <TextBlock Text="高级 / 默认关闭" FontSize="10.5" Foreground="{StaticResource WarnFg}"/>
+                                        <TextBlock Text="进程 DACL 防结束" FontSize="13.5" Foreground="{DynamicResource TextPrimary}"/>
+                                        <Border Background="{DynamicResource WarnBg}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="高级 / 默认关闭" FontSize="10.5" Foreground="{DynamicResource WarnFg}"/>
                                         </Border>
                                     </StackPanel>
-                                    <TextBlock Text="拒绝外部非提权终止本进程；部分杀毒软件对未签名程序的此项操作可能敏感" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                    <TextBlock Text="拒绝外部非提权终止本进程；部分杀毒软件对未签名程序的此项操作可能敏感" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <CheckBox x:Name="EnableDaclHardeningCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="EnableDaclHardeningCheckBox_Click"/>
                             </Grid>
@@ -1207,7 +1224,7 @@
                                     HorizontalAlignment="Left"
                                     Padding="16,9">
                                 <StackPanel Orientation="Horizontal">
-                                    <Path Data="{StaticResource IconShieldCheck}" Stroke="#60A5FA" StrokeThickness="1.7" Width="15" Height="15" Stretch="Uniform" Margin="0,0,8,0"/>
+                                    <Path Data="{StaticResource IconShieldCheck}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" Width="15" Height="15" Stretch="Uniform" Margin="0,0,8,0"/>
                                     <TextBlock Text="以管理员身份重启（支持拦截任务管理器与高权限应用）"/>
                                 </StackPanel>
                             </Button>
@@ -1217,7 +1234,7 @@
             </ScrollViewer>
 
             <!-- PAGE 4: Embedded Security Audit Log -->
-            <Grid x:Name="AuditPage" Grid.Row="0" Visibility="Hidden" Margin="28,24,28,16">
+            <Grid x:Name="AuditPage" Grid.Row="1" Visibility="Hidden" Margin="28,20,28,16">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
@@ -1231,8 +1248,8 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Grid.Column="0">
-                        <TextBlock Text="安全审计日志" FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                        <TextBlock Text="DPAPI 加密持久保存，记录解锁验证、防暴破冷却、未授权尝试与配置自恢复" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0"/>
+                        <TextBlock Text="安全审计日志" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                        <TextBlock Text="DPAPI 加密持久保存，记录解锁验证、防暴破冷却、未授权尝试与配置自恢复" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,4,0,0"/>
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -1249,7 +1266,7 @@
                         </Button>
                         <Button Style="{StaticResource SecondaryButton}"
                                 Click="ClearAuditButton_Click"
-                                Foreground="{StaticResource DangerFg}">
+                                Foreground="{DynamicResource DangerFg}">
                             <TextBlock Text="清空日志"/>
                         </Button>
                     </StackPanel>
@@ -1259,7 +1276,7 @@
                     <ListView x:Name="AuditLogListView"
                               Background="Transparent"
                               BorderThickness="0"
-                              Foreground="{StaticResource TextPrimary}"
+                              Foreground="{DynamicResource TextPrimary}"
                               VirtualizingPanel.IsVirtualizing="True"
                               VirtualizingPanel.VirtualizationMode="Recycling"
                               ScrollViewer.CanContentScroll="True"
@@ -1269,7 +1286,7 @@
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                                 <Setter Property="Padding" Value="12,10"/>
                                 <Setter Property="Background" Value="Transparent"/>
-                                <Setter Property="BorderBrush" Value="#1E2738"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}"/>
                                 <Setter Property="BorderThickness" Value="0,0,0,1"/>
                                 <Setter Property="Template">
                                     <Setter.Value>
@@ -1295,18 +1312,18 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
 
-                                    <TextBlock Grid.Column="0" Text="{Binding TimeText}" FontSize="12" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="0" Text="{Binding TimeText}" FontSize="12" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
 
                                     <Border Grid.Column="1" CornerRadius="10" Padding="8,2" HorizontalAlignment="Left" VerticalAlignment="Center">
                                         <Border.Style>
                                             <Style TargetType="Border">
-                                                <Setter Property="Background" Value="{StaticResource AccentSoftBg}"/>
+                                                <Setter Property="Background" Value="{DynamicResource AccentSoftBg}"/>
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding Level}" Value="Warn">
-                                                        <Setter Property="Background" Value="{StaticResource WarnBg}"/>
+                                                        <Setter Property="Background" Value="{DynamicResource WarnBg}"/>
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding Level}" Value="Alert">
-                                                        <Setter Property="Background" Value="{StaticResource DangerBg}"/>
+                                                        <Setter Property="Background" Value="{DynamicResource DangerBg}"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -1314,13 +1331,13 @@
                                         <TextBlock Text="{Binding LevelBadge}" FontSize="11" FontWeight="SemiBold">
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">
-                                                    <Setter Property="Foreground" Value="#93C5FD"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource AccentText}"/>
                                                     <Style.Triggers>
                                                         <DataTrigger Binding="{Binding Level}" Value="Warn">
-                                                            <Setter Property="Foreground" Value="{StaticResource WarnFg}"/>
+                                                            <Setter Property="Foreground" Value="{DynamicResource WarnFg}"/>
                                                         </DataTrigger>
                                                         <DataTrigger Binding="{Binding Level}" Value="Alert">
-                                                            <Setter Property="Foreground" Value="{StaticResource DangerFg}"/>
+                                                            <Setter Property="Foreground" Value="{DynamicResource DangerFg}"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -1328,8 +1345,8 @@
                                         </TextBlock>
                                     </Border>
 
-                                    <TextBlock Grid.Column="2" Text="{Binding Category}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock Grid.Column="3" Text="{Binding Message}" FontSize="12.5" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding Category}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding Message}" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                                 </Grid>
                             </DataTemplate>
                         </ListView.ItemTemplate>
@@ -1340,14 +1357,14 @@
                            Grid.Row="2"
                            Text="共 0 条记录"
                            FontSize="11.5"
-                           Foreground="{StaticResource TextMuted}"
+                           Foreground="{DynamicResource TextMuted}"
                            Margin="4,10,0,0"/>
             </Grid>
 
             <!-- Minimal Bottom Activity Bar -->
-            <Border Grid.Row="1"
-                    Background="#0E131C"
-                    BorderBrush="{StaticResource BorderSubtle}"
+            <Border Grid.Row="2"
+                    Background="{DynamicResource BgSidebar}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
                     BorderThickness="0,1,0,0"
                     Padding="24,8">
                 <Grid>
@@ -1359,12 +1376,12 @@
                                Grid.Column="0"
                                Text="就绪"
                                FontSize="11.5"
-                               Foreground="{StaticResource TextSecondary}"
+                               Foreground="{DynamicResource TextSecondary}"
                                TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Column="1"
-                               Text="AppPrivacyLock v1.2.8"
+                               Text="AppPrivacyLock v1.2.21"
                                FontSize="11"
-                               Foreground="{StaticResource TextMuted}"
+                               Foreground="{DynamicResource TextMuted}"
                                Margin="12,0,0,0"/>
                 </Grid>
             </Border>

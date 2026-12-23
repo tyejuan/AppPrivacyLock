@@ -5,8 +5,10 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using AppPrivacyLock.Native;
+using Microsoft.Win32;
 
 namespace AppPrivacyLock.Services;
 
@@ -26,16 +28,35 @@ public static class SystemGuardianService
         "AppPrivacyLock");
 
     private static readonly object StateLock = new();
+    private static readonly object BackupLock = new();
+    private static readonly object DesktopPolicyLock = new();
+    internal const string DesktopPolicyCacheKey = @"Software\AppPrivacyLock\DesktopPolicyCache";
+    private const string DesktopPolicyCacheValue = "Sessions";
+    private static bool _desktopPolicyPending;
+    private static bool _desktopPolicyRead;
     private const int MaxPipeLineChars = 512 * 1024;
     private static IntPtr _statusHandle;
     private static ServiceNative.SERVICE_STATUS _serviceStatus;
     private static ServiceNative.HandlerExCallback? _handlerDelegate;
     private static CancellationTokenSource? _stopCts;
 
-    private static bool _pausedByAuth;
-    private static uint? _authorizedExitSessionId;
-    private static long _restartGraceUntilTicks;
-    private static long _lastLaunchAttemptTicks;
+    private sealed class DesktopGuardState
+    {
+        internal bool Paused;
+        internal bool AuthorizedExit;
+        internal long GraceUntil;
+        internal long LastLaunchAttempt;
+    }
+
+    private static readonly Dictionary<uint, DesktopGuardState> DesktopStates = new();
+
+    // Call only while holding StateLock.
+    private static DesktopGuardState GetDesktopState(uint session)
+    {
+        if (!DesktopStates.TryGetValue(session, out var state))
+            DesktopStates.Add(session, state = new DesktopGuardState());
+        return state;
+    }
 
     public static int RunAsWindowsService()
     {
@@ -66,8 +87,6 @@ public static class SystemGuardianService
             dwWaitHint = 3000
         };
         ServiceNative.SetServiceStatus(_statusHandle, ref _serviceStatus);
-
-        EnsureSecureBackupDirectory();
 
         _stopCts = new CancellationTokenSource();
         var token = _stopCts.Token;
@@ -115,18 +134,14 @@ public static class SystemGuardianService
                 return 0;
 
             case ServiceNative.SERVICE_CONTROL_SESSIONCHANGE:
-                if (dwEventType is ServiceNative.WTS_SESSION_LOGON
-                    or ServiceNative.WTS_CONSOLE_CONNECT
-                    or ServiceNative.WTS_SESSION_UNLOCK)
+                if (lpEventData != IntPtr.Zero &&
+                    (dwEventType is ServiceNative.WTS_SESSION_LOGON or ServiceNative.WTS_SESSION_LOGOFF))
                 {
                     lock (StateLock)
                     {
-                        // Fresh user logon/unlock resets prior authorized-exit latch so boot/logon always guards
-                        if (dwEventType == ServiceNative.WTS_SESSION_LOGON)
-                        {
-                            _authorizedExitSessionId = null;
-                            _pausedByAuth = false;
-                        }
+                        // WTSSESSION_NOTIFICATION contains its size followed by the session ID.
+                        uint session = unchecked((uint)Marshal.ReadInt32(lpEventData, sizeof(uint)));
+                        DesktopStates.Remove(session);
                     }
                 }
                 return 0;
@@ -157,27 +172,16 @@ public static class SystemGuardianService
                 if (nowTicks < initialGraceUntilTicks)
                     continue;
 
-                uint activeSession = ServiceNative.WTSGetActiveConsoleSessionId();
-                if (activeSession == 0 || activeSession == 0xFFFFFFFF)
-                    continue;
-
-                bool shouldGuard;
-                lock (StateLock)
+                RefreshDesktopPolicies();
+                foreach (uint activeSession in GetActiveDesktopSessions())
                 {
-                    bool inGrace = nowTicks < _restartGraceUntilTicks;
-                    bool exitedThisSession = _authorizedExitSessionId == activeSession;
-                    bool tooSoon = (nowTicks - _lastLaunchAttemptTicks) < 2000;
-                    shouldGuard = !_pausedByAuth && !exitedThisSession && !inGrace && !tooSoon;
-                }
-
-                if (!shouldGuard)
-                    continue;
-
-                if (!IsDesktopAppRunningInSession((int)activeSession))
-                {
+                    if (IsDesktopAppRunningInSession((int)activeSession)) continue;
                     lock (StateLock)
                     {
-                        _lastLaunchAttemptTicks = Environment.TickCount64;
+                        var state = GetDesktopState(activeSession);
+                        if (state.Paused || state.AuthorizedExit || nowTicks < state.GraceUntil ||
+                            nowTicks - state.LastLaunchAttempt < 2000) continue;
+                        state.LastLaunchAttempt = nowTicks;
                     }
                     TryLaunchDesktopAppInSession(activeSession);
                 }
@@ -187,6 +191,35 @@ public static class SystemGuardianService
                 // Keep service resilient
             }
         }
+    }
+
+    internal static List<uint> GetActiveDesktopSessions() => GetDesktopSessions(activeOnly: true) ?? [];
+
+    internal static List<uint>? GetDesktopSessions(bool activeOnly)
+    {
+        var active = new List<uint>();
+        if (!ServiceNative.WTSEnumerateSessionsW(IntPtr.Zero, 0, 1, out var buffer, out int count))
+            return null;
+        try
+        {
+            int size = Marshal.SizeOf<ServiceNative.WTS_SESSION_INFO>();
+            for (int index = 0; index < count; index++)
+            {
+                var session = Marshal.PtrToStructure<ServiceNative.WTS_SESSION_INFO>(IntPtr.Add(buffer, index * size));
+                if (session.SessionId == 0 || session.State != ServiceNative.WTSActive &&
+                    (activeOnly || session.State != ServiceNative.WTSDisconnected)) continue;
+                if (!ServiceNative.WTSQuerySessionInformationW(IntPtr.Zero, session.SessionId, ServiceNative.WTSUserName,
+                    out var name, out _)) continue;
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(Marshal.PtrToStringUni(name)))
+                        active.Add(session.SessionId);
+                }
+                finally { ServiceNative.WTSFreeMemory(name); }
+            }
+        }
+        finally { ServiceNative.WTSFreeMemory(buffer); }
+        return active;
     }
 
     private static bool IsDesktopAppRunningInSession(int sessionId)
@@ -330,7 +363,7 @@ public static class SystemGuardianService
                 var connectedPipe = server;
                 server = null;
 
-                _ = Task.Run(() => HandlePipeClient(connectedPipe), token);
+                _ = HandlePipeClientAsync(connectedPipe, token);
             }
             catch (OperationCanceledException)
             {
@@ -345,31 +378,30 @@ public static class SystemGuardianService
         }
     }
 
-    private static void HandlePipeClient(NamedPipeServerStream pipe)
+    private static async Task HandlePipeClientAsync(NamedPipeServerStream pipe, CancellationToken stopping)
     {
         using (pipe)
         {
             try
             {
                 using var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
-                using var writer = new StreamWriter(pipe, Encoding.UTF8, bufferSize: 4096, leaveOpen: true) { AutoFlush = true };
-
-                string? line = ReadBoundedLine(reader, MaxPipeLineChars);
-                if (string.IsNullOrWhiteSpace(line))
-                    return;
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                deadline.CancelAfter(TimeSpan.FromSeconds(3));
 
                 // Authenticate caller executable: ONLY our own AppPrivacyLock.exe binary is trusted!
                 if (!IsCallerTrustedBinary(pipe, out uint clientSessionId))
                 {
-                    writer.WriteLine("ERR|UNAUTHORIZED_CALLER");
                     return;
                 }
 
+                string? line = await ReadBoundedLineAsync(reader, MaxPipeLineChars, deadline.Token);
+                if (string.IsNullOrWhiteSpace(line)) return;
+
                 // Derive authentic caller SID via server-side pipe impersonation (never trust client-supplied SID)
-                string callerSid = TryGetImpersonatedClientSid(pipe);
+                SecurityIdentifier? callerSid = TryGetImpersonatedClientSid(pipe);
 
                 string response = ProcessAuthorizedCommand(line, clientSessionId, callerSid);
-                writer.WriteLine(response);
+                await pipe.WriteAsync(Encoding.UTF8.GetBytes(response + "\n"), deadline.Token);
             }
             catch
             {
@@ -378,40 +410,34 @@ public static class SystemGuardianService
         }
     }
 
-    private static string? ReadBoundedLine(StreamReader reader, int maxChars)
+    private static async Task<string?> ReadBoundedLineAsync(StreamReader reader, int maxChars, CancellationToken token)
     {
         var sb = new StringBuilder();
-        while (sb.Length < maxChars)
+        var buffer = new char[4096];
+        while (true)
         {
-            int ch = reader.Read();
-            if (ch == -1)
-                break;
-            if (ch == '\n')
-                break;
-            if (ch != '\r')
-                sb.Append((char)ch);
+            int read = await reader.ReadAsync(buffer.AsMemory(), token);
+            if (read == 0) return null;
+            int newline = Array.IndexOf(buffer, '\n', 0, read);
+            int length = newline < 0 ? read : newline;
+            if (length > maxChars - sb.Length) return null;
+            sb.Append(buffer, 0, length);
+            if (newline >= 0) return sb.ToString().TrimEnd('\r');
         }
-        return sb.Length > 0 ? sb.ToString() : null;
     }
 
-    private static string TryGetImpersonatedClientSid(NamedPipeServerStream pipe)
+    private static SecurityIdentifier? TryGetImpersonatedClientSid(NamedPipeServerStream pipe)
     {
-        string sid = "default";
+        SecurityIdentifier? sid = null;
         try
         {
             pipe.RunAsClient(() =>
             {
-                string? val = WindowsIdentity.GetCurrent().User?.Value;
-                if (!string.IsNullOrWhiteSpace(val))
-                {
-                    sid = val;
-                }
+                using var identity = WindowsIdentity.GetCurrent(ifImpersonating: true);
+                sid = identity?.User;
             });
         }
-        catch
-        {
-            // Fallback to default if impersonation level is restricted
-        }
+        catch (Exception error) { Diagnostics.ReportCritical("守护服务无法确认客户端身份", error); }
         return sid;
     }
 
@@ -442,7 +468,7 @@ public static class SystemGuardianService
         }
     }
 
-    private static string ProcessAuthorizedCommand(string line, uint clientSessionId, string callerSid)
+    private static string ProcessAuthorizedCommand(string line, uint clientSessionId, SecurityIdentifier? callerSid)
     {
         if (line == "PING")
             return "PONG|RUNNING";
@@ -451,9 +477,10 @@ public static class SystemGuardianService
         {
             lock (StateLock)
             {
-                _pausedByAuth = false;
-                _authorizedExitSessionId = null;
-                _restartGraceUntilTicks = 0;
+                var state = GetDesktopState(clientSessionId);
+                state.Paused = false;
+                state.AuthorizedExit = false;
+                state.GraceUntil = 0;
             }
             return "OK";
         }
@@ -462,7 +489,7 @@ public static class SystemGuardianService
         {
             lock (StateLock)
             {
-                _pausedByAuth = true;
+                GetDesktopState(clientSessionId).Paused = true;
             }
             return "OK";
         }
@@ -476,120 +503,184 @@ public static class SystemGuardianService
             {
                 if (graceSec > 0)
                 {
-                    _restartGraceUntilTicks = Environment.TickCount64 + Math.Min(graceSec, 120) * 1000L;
+                    GetDesktopState(clientSessionId).GraceUntil = Environment.TickCount64 + Math.Min(graceSec, 120) * 1000L;
                 }
                 else
                 {
-                    _authorizedExitSessionId = clientSessionId;
+                    GetDesktopState(clientSessionId).AuthorizedExit = true;
                 }
             }
             return "OK";
         }
 
-        if (line.StartsWith("SYNC_BACKUP|", StringComparison.Ordinal))
-        {
-            // Accept both new "SYNC_BACKUP|<b64>" and legacy "SYNC_BACKUP|<ignoredSid>|<b64>"
-            string rest = line["SYNC_BACKUP|".Length..];
-            int sep = rest.IndexOf('|');
-            string b64 = sep >= 0 ? rest[(sep + 1)..] : rest;
-
-            if (!string.IsNullOrWhiteSpace(b64))
-            {
-                try
-                {
-                    byte[] data = Convert.FromBase64String(b64);
-                    if (data.Length > 384 * 1024)
-                        return "ERR|PAYLOAD_TOO_LARGE";
-
-                    EnsureSecureBackupDirectory();
-                    string path = GetBackupFilePath(callerSid);
-                    File.WriteAllBytes(path, data);
-                    return "OK";
-                }
-                catch
-                {
-                    return "ERR|BACKUP_WRITE_FAILED";
-                }
-            }
-            return "ERR|INVALID_ARGS";
-        }
-
-        if (line == "GET_BACKUP" || line.StartsWith("GET_BACKUP|", StringComparison.Ordinal))
-        {
-            try
-            {
-                string path = GetBackupFilePath(callerSid);
-                if (File.Exists(path))
-                {
-                    byte[] data = File.ReadAllBytes(path);
-                    return "BACKUP|" + Convert.ToBase64String(data);
-                }
-            }
-            catch
-            {
-                // Ignore
-            }
-            return "NONE";
-        }
+        if (line.StartsWith("SYNC_BACKUP|", StringComparison.Ordinal) ||
+            line == "GET_BACKUP" || line.StartsWith("GET_BACKUP|", StringComparison.Ordinal))
+            return ProcessBackupCommand(line, callerSid);
 
         if (line.StartsWith("SYNC_WEB_POLICY|", StringComparison.Ordinal))
         {
-            string b64 = line["SYNC_WEB_POLICY|".Length..];
-            if (string.IsNullOrWhiteSpace(b64))
-                return "ERR|INVALID_ARGS";
-
+            if (callerSid == null) return "ERR|IDENTITY_REQUIRED";
             try
             {
-                string json = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
-                return WebPolicyService.ApplyFromJsonPayload(json, out _)
-                    ? "OK"
-                    : "ERR|POLICY_APPLY_FAILED";
+                string json = Encoding.UTF8.GetString(Convert.FromBase64String(line["SYNC_WEB_POLICY|".Length..]));
+                var payload = JsonSerializer.Deserialize<WebPolicyService.WebPolicyPayload>(json);
+                if (payload?.Patterns == null || payload.Patterns.Any(pattern => pattern == null))
+                    return "ERR|INVALID_ARGS";
+                return UpdateDesktopPolicies(clientSessionId, payload) ? "OK" : "ERR|POLICY_APPLY_FAILED";
             }
-            catch
+            catch (Exception error)
             {
-                return "ERR|POLICY_PARSE_FAILED";
+                Diagnostics.ReportCritical("守护服务网页策略请求失败", error);
+                return "ERR|POLICY_APPLY_FAILED";
             }
         }
 
         return "ERR|UNKNOWN_CMD";
     }
 
-    private static void EnsureSecureBackupDirectory()
+    private static void RefreshDesktopPolicies()
     {
-        try
+        try { UpdateDesktopPolicies(null, null); }
+        catch (Exception error) { Diagnostics.Report("守护服务网页策略恢复失败", error); }
+    }
+
+    private static bool UpdateDesktopPolicies(uint? session, WebPolicyService.WebPolicyPayload? payload)
+    {
+        lock (DesktopPolicyLock)
         {
-            var dirInfo = Directory.CreateDirectory(ProgramDataBackupDir);
-            var security = new DirectorySecurity();
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            security.AddAccessRule(new FileSystemAccessRule(
-                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-                FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None,
-                AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(
-                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
-                FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None,
-                AccessControlType.Allow));
-            dirInfo.SetAccessControl(security);
-        }
-        catch
-        {
-            // Keep service functional even if ACL update is restricted
+            var current = GetDesktopSessions(activeOnly: false);
+            if (current == null) return false;
+            if (session is { } id && !current.Contains(id)) return false;
+            // Ensure the parent key HKLM\Software\AppPrivacyLock is created as non-volatile first!
+            // Otherwise creating a volatile descendant when the parent does not yet exist creates the parent
+            // itself as volatile, causing WebPolicyState (non-volatile) to fail with Win32 error 1021.
+            using var parentKey = Registry.LocalMachine.CreateSubKey(@"Software\AppPrivacyLock", writable: true);
+            if (parentKey == null) return false;
+            var acl = new RegistrySecurity();
+            acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            foreach (var account in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
+                acl.AddAccessRule(new RegistryAccessRule(new SecurityIdentifier(account, null),
+                    RegistryRights.FullControl, AccessControlType.Allow));
+            using var cache = parentKey.CreateSubKey("DesktopPolicyCache",
+                RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile, acl);
+            if (cache == null) return false;
+            string? saved = cache.GetValue(DesktopPolicyCacheValue) as string;
+            var policies = saved != null
+                ? JsonSerializer.Deserialize<Dictionary<uint, WebPolicyService.WebPolicyPayload>>(saved) ?? new()
+                : new Dictionary<uint, WebPolicyService.WebPolicyPayload>();
+            if (!_desktopPolicyRead)
+            {
+                _desktopPolicyRead = true;
+                _desktopPolicyPending = saved != null;
+            }
+            bool changed = false;
+            foreach (uint stale in policies.Keys.Where(id => !current.Contains(id)).ToArray())
+                changed |= policies.Remove(stale);
+            if (session is { } updated && payload != null)
+            {
+                policies[updated] = payload;
+                changed = true;
+            }
+            if (changed)
+            {
+                cache.SetValue(DesktopPolicyCacheValue, JsonSerializer.Serialize(policies), RegistryValueKind.String);
+                _desktopPolicyPending = true;
+            }
+            if (!_desktopPolicyPending) return true;
+
+            var merged = WebPolicyService.MergeDesktopPolicies(policies.Values);
+            if (!WebPolicyService.ApplyPayloadDirect(merged, out _)) return false;
+            _desktopPolicyPending = false;
+            return true;
         }
     }
 
-    private static string GetBackupFilePath(string rawSid)
+    internal static string ProcessBackupCommand(string line, SecurityIdentifier? callerSid)
     {
-        var sb = new StringBuilder();
-        foreach (char c in rawSid)
+        if (callerSid == null)
         {
-            if (char.IsLetterOrDigit(c) || c == '-' || c == '_')
-                sb.Append(c);
+            Diagnostics.ReportCritical("守护备份拒绝未经确认的客户端身份");
+            return "ERR|IDENTITY_REQUIRED";
         }
-        string safeSid = sb.Length > 0 ? sb.ToString() : "default";
-        return Path.Combine(ProgramDataBackupDir, $"config_{safeSid}.bak");
+
+        lock (BackupLock)
+        {
+            try
+            {
+                EnsureSecureBackupDirectory();
+                string path = Path.Combine(ProgramDataBackupDir, $"config_{callerSid.Value}.bak");
+                if (File.Exists(path)) ValidateBackupFile(path);
+                if (!line.StartsWith("SYNC_BACKUP|", StringComparison.Ordinal))
+                {
+                    if (!File.Exists(path)) return "NONE";
+                    byte[] data = File.ReadAllBytes(path);
+                    return "BACKUP|" + Convert.ToBase64String(data);
+                }
+
+                string content = line["SYNC_BACKUP|".Length..];
+                int separator = content.IndexOf('|');
+                if (separator >= 0) content = content[(separator + 1)..];
+                byte[] updated = Convert.FromBase64String(content);
+                if (updated.Length == 0) return "ERR|INVALID_ARGS";
+                if (updated.Length > 384 * 1024) return "ERR|PAYLOAD_TOO_LARGE";
+
+                string temporary = Path.Combine(ProgramDataBackupDir, $".backup-{Guid.NewGuid():N}.tmp");
+                try
+                {
+                    using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        stream.Write(updated);
+                        stream.Flush(flushToDisk: true);
+                    }
+                    File.Move(temporary, path, overwrite: true);
+                }
+                finally
+                {
+                    try { File.Delete(temporary); }
+                    catch (Exception error) { Diagnostics.ReportCritical("清理守护备份临时文件失败", error); }
+                }
+                return "OK";
+            }
+            catch (Exception error)
+            {
+                Diagnostics.ReportCritical("守护备份读写失败", error);
+                return "ERR|BACKUP_UNAVAILABLE";
+            }
+        }
+    }
+
+    private static void EnsureSecureBackupDirectory()
+    {
+        var directory = new DirectoryInfo(ProgramDataBackupDir);
+        var security = new DirectorySecurity();
+        SetBackupPermissions(security, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+        if (!directory.Exists) directory.Create(security);
+        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            !HasTrustedBackupOwner(directory.GetAccessControl(AccessControlSections.Owner)))
+            throw new UnauthorizedAccessException("守护备份目录无法确认归属");
+        directory.SetAccessControl(security);
+    }
+
+    private static void ValidateBackupFile(string path)
+    {
+        var file = new FileInfo(path);
+        if ((file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            !HasTrustedBackupOwner(file.GetAccessControl(AccessControlSections.Owner)))
+            throw new UnauthorizedAccessException("守护备份文件无法确认归属");
+        var security = new FileSecurity();
+        SetBackupPermissions(security, InheritanceFlags.None);
+        file.SetAccessControl(security);
+    }
+
+    private static bool HasTrustedBackupOwner(FileSystemSecurity security) =>
+        security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner &&
+        (owner.IsWellKnown(WellKnownSidType.LocalSystemSid) || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
+
+    private static void SetBackupPermissions(FileSystemSecurity security, InheritanceFlags inheritance)
+    {
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (var user in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
+            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(user, null),
+                FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
     }
 }

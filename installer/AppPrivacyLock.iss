@@ -2,11 +2,15 @@
 ; Build via: iscc /DAppVersion=1.1.1 /DSourceExe="..\publish-scd\AppPrivacyLock.exe" installer\AppPrivacyLock.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.2.8"
+  #define AppVersion "1.2.21"
 #endif
 
 #ifndef SourceExe
   #define SourceExe "..\bin\SingleFile\AppPrivacyLock.exe"
+#endif
+
+#ifndef SourceReader
+  #define SourceReader "..\bin\SingleFile\AppPrivacyLock-BrowserReader.exe"
 #endif
 
 #ifndef OutputDir
@@ -50,6 +54,7 @@ Name: "installservice"; Description: "安装并启动 SYSTEM 后台守护服务 
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "AppPrivacyLock.exe"; Flags: ignoreversion
+Source: "{#SourceReader}"; DestDir: "{app}"; DestName: "AppPrivacyLock-BrowserReader.exe"; Flags: ignoreversion
 Source: "..\browser-extension\*"; DestDir: "{app}\browser-extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -66,6 +71,57 @@ Filename: "{app}\AppPrivacyLock.exe"; Parameters: "--uninstall-service"; RunOnce
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""AppPrivacyLock_AutoStart"" /F"; RunOnceId: "RemoveAutoStartTask"; Flags: runhidden waituntilterminated
 
 [Code]
+type
+  TGuardianStatus = record
+    ServiceType, CurrentState, ControlsAccepted, Win32ExitCode,
+      ServiceSpecificExitCode, CheckPoint, WaitHint: Cardinal;
+  end;
+
+function OpenSCManager(Machine, Database: THandle; Access: Cardinal): THandle;
+  external 'OpenSCManagerW@advapi32.dll stdcall';
+function OpenService(Manager: THandle; Name: String; Access: Cardinal): THandle;
+  external 'OpenServiceW@advapi32.dll stdcall';
+function QueryServiceStatus(Service: THandle; var Status: TGuardianStatus): Boolean;
+  external 'QueryServiceStatus@advapi32.dll stdcall';
+function CloseServiceHandle(Handle: THandle): Boolean;
+  external 'CloseServiceHandle@advapi32.dll stdcall';
+
+var
+  RestoreGuardian: Boolean;
+
+function GuardianState(): Cardinal;
+var
+  Manager, Service: THandle;
+  Status: TGuardianStatus;
+begin
+  Result := 0;
+  Manager := OpenSCManager(0, 0, 1);
+  if Manager = 0 then Exit;
+  try
+    Service := OpenService(Manager, 'AppPrivacyLockSvc', 4);
+    if Service = 0 then Exit;
+    try
+      if QueryServiceStatus(Service, Status) then Result := Status.CurrentState;
+    finally
+      CloseServiceHandle(Service);
+    end;
+  finally
+    CloseServiceHandle(Manager);
+  end;
+end;
+
+procedure RestoreExistingGuardian();
+var
+  ResultCode: Integer;
+begin
+  if not RestoreGuardian then Exit;
+  if GuardianState() = 4 then
+    RestoreGuardian := False
+  else if Exec(ExpandConstant('{sys}\sc.exe'), 'start AppPrivacyLockSvc', '',
+    SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+    RestoreGuardian := False;
+end;
+
 function InitializeUninstall(): Boolean;
 var
   ExePath: String;
@@ -89,6 +145,8 @@ var
   ExePath: String;
   VersionMS, VersionLS: Cardinal;
   ResultCode: Integer;
+  Attempt: Integer;
+  State: Cardinal;
 begin
   Result := '';
   ExePath := ExpandConstant('{app}\AppPrivacyLock.exe');
@@ -97,7 +155,13 @@ begin
   // VersionMS packs (Major shl 16) or Minor: 1.2.x.x => $00010002
   if FileExists(ExePath) then
   begin
-    if GetVersionNumbers(ExePath, VersionMS, VersionLS) and (VersionMS >= $00010002) then
+    if not GetVersionNumbers(ExePath, VersionMS, VersionLS) then
+    begin
+      Result := '无法读取已安装程序的版本，覆盖升级已中止。' + #13#10 +
+        'Setup could not verify the installed executable version. Upgrade aborted.';
+      Exit;
+    end;
+    if VersionMS >= $00010002 then
     begin
       if not Exec(ExePath, '--verify-upgrade', '', SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
       begin
@@ -107,9 +171,30 @@ begin
     end;
   end;
 
-  // Stop existing SYSTEM Guardian Service cleanly before overwriting AppPrivacyLock.exe during upgrades
-  Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppPrivacyLockSvc', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(600);
+  State := GuardianState();
+  if (State <> 0) and (State <> 1) then
+  begin
+    RestoreGuardian := True;
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppPrivacyLockSvc', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    for Attempt := 1 to 80 do
+    begin
+      if GuardianState() = 1 then Exit;
+      Sleep(125);
+    end;
+    Result := '守护服务未能停止，覆盖升级已中止。' + #13#10 + 'Upgrade stopped while waiting for the guardian service.';
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then RestoreExistingGuardian();
+end;
+
+procedure DeinitializeSetup();
+begin
+  RestoreExistingGuardian();
+  if RestoreGuardian then
+    SuppressibleMsgBox('无法恢复守护服务，请在主程序检查服务状态。', mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

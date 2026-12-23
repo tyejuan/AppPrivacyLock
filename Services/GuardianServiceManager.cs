@@ -112,12 +112,13 @@ public static class GuardianServiceManager
             return RunElevatedSelfCommand(tokenArg, out message);
         }
 
-        // Clear any managed browser policies before removing the SYSTEM service
-        try { WebPolicyService.ClearAllManagedPolicies(); } catch { }
-
         GuardianIpc.NotifyAuthorizedExit(0);
         RunSc($"stop \"{SystemGuardianService.ServiceName}\"");
-        WaitForServiceStopped(timeoutMs: 4000);
+        if (!WaitForServiceStopped(timeoutMs: 4000))
+        {
+            message = "SYSTEM 守护服务未停止，已中止卸载。";
+            return false;
+        }
 
         var (delCode, delOut, delErr) = RunSc($"delete \"{SystemGuardianService.ServiceName}\"");
         if (delCode != 0 && !delOut.Contains("1060", StringComparison.Ordinal))
@@ -126,20 +127,33 @@ public static class GuardianServiceManager
             return false;
         }
 
+        try { Microsoft.Win32.Registry.LocalMachine.DeleteSubKeyTree(SystemGuardianService.DesktopPolicyCacheKey, false); }
+        catch (Exception error)
+        {
+            Diagnostics.ReportCritical("清理守护桌面策略缓存失败", error);
+            message = "SYSTEM 守护服务已卸载，但未能清理桌面策略缓存。";
+            return false;
+        }
+        if (!WebPolicyService.ApplyPayloadDirect(new(), out string policyError))
+        {
+            message = $"SYSTEM 守护服务已卸载，但清理网页策略失败：{policyError}";
+            return false;
+        }
         message = "SYSTEM 守护服务已停止并彻底卸载";
         return true;
     }
 
-    private static void WaitForServiceStopped(int timeoutMs)
+    private static bool WaitForServiceStopped(int timeoutMs)
     {
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < timeoutMs)
         {
             var (code, stdout, _) = RunSc($"query \"{SystemGuardianService.ServiceName}\"");
-            if (code != 0 || stdout.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
-                return;
+            if (code == 1060 || (code == 0 && stdout.Contains("STOPPED", StringComparison.OrdinalIgnoreCase)))
+                return true;
             Thread.Sleep(250);
         }
+        return false;
     }
 
     private static bool RunElevatedSelfCommand(string arg, out string message)

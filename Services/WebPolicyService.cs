@@ -15,7 +15,7 @@ namespace AppPrivacyLock.Services;
 public static class WebPolicyService
 {
     private const string TrackingSubKey = @"SOFTWARE\AppPrivacyLock\WebPolicyState";
-    private const string TrackedPatternsValue = "ManagedPatterns";
+    private static readonly object ApplyLock = new();
 
     private static readonly string[] ChromiumBlocklistKeys =
     {
@@ -32,22 +32,20 @@ public static class WebPolicyService
     {
         public List<string> Patterns { get; set; } = new();
         public bool UseHostsFallback { get; set; }
+        public List<string>? HostsPatterns { get; set; }
     }
 
-    public static bool SyncPolicies(AppConfig config, out string statusMessage)
+    public static bool SyncPolicies(WebPolicyPayload payload, out string statusMessage)
     {
-        var payload = BuildEffectivePayload(config);
         string json = JsonSerializer.Serialize(payload);
 
         if (GuardianIpc.SyncWebBlockPolicies(json))
         {
-            statusMessage = payload.Patterns.Count > 0
-                ? $"已通过 SYSTEM 服务同步 {payload.Patterns.Count} 条底层浏览器屏蔽策略"
-                : "已清空底层浏览器屏蔽策略";
+            statusMessage = "已通过 SYSTEM 服务同步此桌面的底层浏览器屏蔽策略";
             return true;
         }
 
-        if (ProcessProtectionService.IsElevated())
+        if (CanWriteMachinePolicyDirectly())
         {
             bool ok = ApplyPayloadDirect(payload, out string err);
             statusMessage = ok
@@ -58,13 +56,11 @@ public static class WebPolicyService
             return ok;
         }
 
-        statusMessage = payload.Patterns.Count > 0
-            ? "未启用 SYSTEM 服务且非管理员权限：硬屏蔽暂由前端标签页监控引擎兜底"
-            : "底层浏览器策略未激活";
+        statusMessage = "未能同步底层浏览器策略，先前已写入的规则可能仍然生效";
         return false;
     }
 
-    public static bool ClearAllManagedPolicies()
+    internal static bool ClearDesktopManagedPolicies()
     {
         var empty = new WebPolicyPayload { Patterns = new List<string>(), UseHostsFallback = false };
         string json = JsonSerializer.Serialize(empty);
@@ -72,33 +68,40 @@ public static class WebPolicyService
         if (GuardianIpc.SyncWebBlockPolicies(json))
             return true;
 
-        if (ProcessProtectionService.IsElevated())
+        if (CanWriteMachinePolicyDirectly())
             return ApplyPayloadDirect(empty, out _);
 
         return false;
     }
 
-    public static bool ApplyFromJsonPayload(string json, out string error)
+    private static bool CanWriteMachinePolicyDirectly()
     {
-        try
+        if (!ProcessProtectionService.IsElevated()) return false;
+        // IPC to SYSTEM Guardian Service is always attempted first before falling back here.
+        // Allow direct elevated write/cleanup whenever the service is not actively running
+        // (e.g., standalone admin mode, stopped service, or uninstall cleanup).
+        return GuardianServiceManager.GetStatus() != GuardianServiceState.Running;
+    }
+
+    internal static WebPolicyPayload MergeDesktopPolicies(IEnumerable<WebPolicyPayload> policies)
+    {
+        var patterns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var policy in policies)
         {
-            var payload = JsonSerializer.Deserialize<WebPolicyPayload>(json);
-            if (payload == null)
-            {
-                error = "无效的策略负载";
-                return false;
-            }
-            return ApplyPayloadDirect(payload, out error);
+            patterns.UnionWith(policy.Patterns);
+            if (policy.UseHostsFallback) hosts.UnionWith(policy.Patterns);
         }
-        catch (Exception ex)
+        return new WebPolicyPayload
         {
-            error = ex.Message;
-            return false;
-        }
+            Patterns = patterns.Order(StringComparer.OrdinalIgnoreCase).ToList(),
+            HostsPatterns = hosts.Order(StringComparer.OrdinalIgnoreCase).ToList()
+        };
     }
 
     public static bool ApplyPayloadDirect(WebPolicyPayload payload, out string error)
     {
+        lock (ApplyLock)
         try
         {
             var normalized = payload.Patterns
@@ -107,21 +110,17 @@ public static class WebPolicyService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            var previousTracked = LoadTrackedPatterns();
-
             foreach (string keyPath in ChromiumBlocklistKeys)
-            {
-                SyncRegistryListKey(keyPath, previousTracked, normalized);
-            }
+                SyncRegistryListKey(keyPath, normalized);
 
-            var prevFirefox = previousTracked.SelectMany(ToFirefoxPatterns).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var nextFirefox = normalized.SelectMany(ToFirefoxPatterns).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            SyncRegistryListKey(FirefoxBlockKey, prevFirefox, nextFirefox);
-
-            SaveTrackedPatterns(normalized);
+            SyncRegistryListKey(FirefoxBlockKey, nextFirefox);
 
             // Always clean or update hosts managed section
-            UpdateHostsManagedSection(payload.UseHostsFallback ? normalized : new List<string>());
+            var allowedForHosts = payload.HostsPatterns?.Select(NormalizeForBrowserPolicy)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var hosts = allowedForHosts == null ? null : normalized.Where(allowedForHosts.Contains).ToList();
+            UpdateHostsManagedSection(hosts ?? (payload.UseHostsFallback ? normalized : new List<string>()));
 
             error = string.Empty;
             return true;
@@ -133,7 +132,7 @@ public static class WebPolicyService
         }
     }
 
-    private static WebPolicyPayload BuildEffectivePayload(AppConfig config)
+    internal static WebPolicyPayload BuildEffectivePayload(AppConfig config)
     {
         var payload = new WebPolicyPayload
         {
@@ -198,83 +197,48 @@ public static class WebPolicyService
         }
     }
 
-    private static HashSet<string> LoadTrackedPatterns()
+    // Only slots created by this version and still containing the exact original value belong to us.
+    // The v1.2.8 pattern list has no slot ownership information and cannot authorize deletion.
+    private static void SyncRegistryListKey(string path, List<string> desired)
     {
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
+        string id = "Slots_" + (Array.IndexOf(ChromiumBlocklistKeys, path) + 1);
+        using var tracking = Registry.LocalMachine.CreateSubKey(TrackingSubKey, true);
+        var owned = tracking.GetValue(id) is string json
+            ? JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? new()
+            : new Dictionary<string, string>();
+        if (desired.Count == 0 && owned.Count == 0) return;
+        using var key = Registry.LocalMachine.CreateSubKey(path, true);
+        void Persist() => tracking.SetValue(id, JsonSerializer.Serialize(owned), RegistryValueKind.String);
+        foreach (var (name, value) in owned.ToArray())
         {
-            using var key = Registry.LocalMachine.OpenSubKey(TrackingSubKey, writable: false);
-            if (key?.GetValue(TrackedPatternsValue) is string[] arr)
+            if (int.TryParse(name, out int index) && index > 0 && name == index.ToString() &&
+                key.GetValue(name) is string current && current == value &&
+                key.GetValueKind(name) == RegistryValueKind.String)
             {
-                foreach (string s in arr)
-                {
-                    if (!string.IsNullOrWhiteSpace(s))
-                        result.Add(s);
-                }
+                if (desired.Contains(value, StringComparer.OrdinalIgnoreCase)) continue;
+                key.DeleteValue(name, false);
             }
+            owned.Remove(name);
+            Persist();
         }
-        catch
-        {
-            // Ignore
-        }
-        return result;
-    }
 
-    private static void SaveTrackedPatterns(List<string> patterns)
-    {
-        try
+        var existing = key.GetValueNames().Select(n => key.GetValue(n)).OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int slot = 1;
+        foreach (var value in desired)
         {
-            using var key = Registry.LocalMachine.CreateSubKey(TrackingSubKey, writable: true);
-            key?.SetValue(TrackedPatternsValue, patterns.ToArray(), RegistryValueKind.MultiString);
-        }
-        catch
-        {
-            // Ignore
-        }
-    }
-
-    private static void SyncRegistryListKey(string subKeyPath, HashSet<string> previousManaged, List<string> newManaged)
-    {
-        // Preserve any non-AppPrivacyLock enterprise policy entries already present
-        var preserved = new List<string>();
-        using (var existing = Registry.LocalMachine.OpenSubKey(subKeyPath, writable: false))
-        {
-            if (existing != null)
+            if (!existing.Add(value)) continue;
+            while (key.GetValue(slot.ToString()) != null) slot++;
+            string name = slot.ToString();
+            key.SetValue(name, value, RegistryValueKind.String);
+            if (!Equals(key.GetValue(name), value)) throw new IOException("策略写入校验失败");
+            owned[name] = value;
+            try { Persist(); }
+            catch
             {
-                foreach (string name in existing.GetValueNames())
-                {
-                    if (existing.GetValue(name) is string val &&
-                        !string.IsNullOrWhiteSpace(val) &&
-                        !previousManaged.Contains(val) &&
-                        !newManaged.Contains(val, StringComparer.OrdinalIgnoreCase))
-                    {
-                        preserved.Add(val);
-                    }
-                }
+                if (Equals(key.GetValue(name), value)) key.DeleteValue(name, false);
+                throw;
             }
-        }
-
-        var combined = new List<string>(preserved);
-        combined.AddRange(newManaged);
-
-        if (combined.Count == 0)
-        {
-            try { Registry.LocalMachine.DeleteSubKeyTree(subKeyPath, throwOnMissingSubKey: false); } catch { }
-            return;
-        }
-
-        using var writeKey = Registry.LocalMachine.CreateSubKey(subKeyPath, writable: true);
-        if (writeKey == null)
-            return;
-
-        foreach (string oldName in writeKey.GetValueNames())
-        {
-            writeKey.DeleteValue(oldName, throwOnMissingValue: false);
-        }
-
-        for (int i = 0; i < combined.Count; i++)
-        {
-            writeKey.SetValue((i + 1).ToString(), combined[i], RegistryValueKind.String);
         }
     }
 
@@ -296,6 +260,7 @@ public static class WebPolicyService
         {
             if (line.Trim() == HostsBeginMarker)
             {
+                if (insideBlock) throw new InvalidDataException("hosts 托管区块重复嵌套");
                 insideBlock = true;
                 hadExistingBlock = true;
                 continue;
@@ -311,6 +276,7 @@ public static class WebPolicyService
             }
         }
 
+        if (insideBlock) throw new InvalidDataException("hosts 托管区块缺少结束标记");
         // Extract pure domain entries valid for hosts file (skip URL paths/wildcards)
         var domains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string p in patterns)

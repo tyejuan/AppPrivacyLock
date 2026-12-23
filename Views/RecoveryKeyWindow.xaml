@@ -5,23 +5,23 @@
         Width="460"
         SizeToContent="Height"
         WindowStartupLocation="CenterScreen"
-        Background="{StaticResource BgCanvas}"
-        Foreground="{StaticResource TextPrimary}"
+        Background="{DynamicResource BgCanvas}"
+        Foreground="{DynamicResource TextPrimary}"
         ResizeMode="NoResize"
         Topmost="True">
     <StackPanel Margin="26,24,26,24">
         <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-            <Border Width="42" Height="42" CornerRadius="11" Background="{StaticResource WarnBg}" Margin="0,0,12,0">
-                <Path Data="{StaticResource IconKey}" Stroke="{StaticResource WarnFg}" StrokeThickness="1.8" Width="20" Height="20" Stretch="Uniform"/>
+            <Border Width="42" Height="42" CornerRadius="11" Background="{DynamicResource WarnBg}" Margin="0,0,12,0">
+                <Path Data="{StaticResource IconKey}" Stroke="{DynamicResource WarnFg}" StrokeThickness="1.8" Width="20" Height="20" Stretch="Uniform"/>
             </Border>
             <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="您的应急恢复密钥" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                <TextBlock Text="忘记独立密码且 Windows Hello 不可用时，可用于重置密码" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0"/>
+                <TextBlock Text="您的应急恢复密钥" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                <TextBlock Text="忘记独立密码且 Windows Hello 不可用时，可用于重置密码" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0"/>
             </StackPanel>
         </StackPanel>
 
-        <Border Background="{StaticResource BgSurface}"
-                BorderBrush="{StaticResource AccentPrimary}"
+        <Border Background="{DynamicResource BgSurface}"
+                BorderBrush="{DynamicResource AccentPrimary}"
                 BorderThickness="1.2"
                 CornerRadius="10"
                 Padding="16,18"
@@ -38,8 +38,8 @@
                      TextAlignment="Center"/>
         </Border>
 
-        <Border Background="{StaticResource WarnBg}"
-                BorderBrush="{StaticResource WarnBorder}"
+        <Border Background="{DynamicResource WarnBg}"
+                BorderBrush="{DynamicResource WarnBorder}"
                 BorderThickness="1"
                 CornerRadius="8"
                 Padding="12,9"

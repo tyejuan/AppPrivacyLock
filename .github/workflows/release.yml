@@ -28,7 +28,7 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Build Release (CI check)
-        run: dotnet build AppPrivacyLock.csproj -c Release
+        run: dotnet run --project Tests/Regression.csproj -c Release
 
       - name: Publish Executables & Build Inno Setup Installer
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -36,7 +36,12 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path release-assets -Force | Out-Null
 
-          $version = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $Matches[1] } else { '1.1.1' }
+          [xml]$project = Get-Content -LiteralPath AppPrivacyLock.csproj -Raw -Encoding UTF8
+          $version = $project.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if (-not $version) { throw "Project version is missing." }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+              throw "Release tag $env:GITHUB_REF_NAME does not match project version $version."
+          }
 
           # 1. Lightweight single-file EXE (requires .NET 8 Desktop Runtime)
           dotnet publish AppPrivacyLock.csproj `
@@ -49,6 +54,7 @@ jobs:
             -p:DebugSymbols=false `
             -o publish-fdd
           Copy-Item "publish-fdd\AppPrivacyLock.exe" "release-assets\AppPrivacyLock-win-x64.exe"
+          Copy-Item "publish-fdd\AppPrivacyLock-BrowserReader.exe" "release-assets\AppPrivacyLock-BrowserReader-win-x64.exe"
 
           # 2. Standalone portable single-file EXE (zero runtime prerequisites)
           dotnet publish AppPrivacyLock.csproj `
@@ -61,6 +67,11 @@ jobs:
             -p:DebugSymbols=false `
             -o publish-scd
           Copy-Item "publish-scd\AppPrivacyLock.exe" "release-assets\AppPrivacyLock-win-x64-portable.exe"
+          Copy-Item "publish-scd\AppPrivacyLock-BrowserReader.exe" "release-assets\AppPrivacyLock-BrowserReader-win-x64-portable.exe"
+          New-Item -ItemType Directory -Path "portable-bundle" -Force | Out-Null
+          Copy-Item "publish-scd\AppPrivacyLock.exe" "portable-bundle\AppPrivacyLock.exe"
+          Copy-Item "publish-scd\AppPrivacyLock-BrowserReader.exe" "portable-bundle\AppPrivacyLock-BrowserReader.exe"
+          Compress-Archive -Path "portable-bundle\*" -DestinationPath "release-assets\AppPrivacyLock-win-x64-portable.zip" -Force
 
           # 3. Build graphical Setup wizard (Inno Setup 6) bundling the zero-dependency portable EXE
           $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
@@ -77,14 +88,17 @@ jobs:
           }
 
           $portableAbs = (Resolve-Path "publish-scd\AppPrivacyLock.exe").Path
+          $readerAbs = (Resolve-Path "publish-scd\AppPrivacyLock-BrowserReader.exe").Path
           $outAbs = (Resolve-Path "release-assets").Path
-          & $iscc "/DAppVersion=$version" "/DSourceExe=$portableAbs" "/DOutputDir=$outAbs" "installer\AppPrivacyLock.iss"
+          & $iscc "/DAppVersion=$version" "/DSourceExe=$portableAbs" "/DSourceReader=$readerAbs" "/DOutputDir=$outAbs" "installer\AppPrivacyLock.iss"
           if ($LASTEXITCODE -ne 0) {
               throw "ISCC failed with exit code $LASTEXITCODE"
           }
 
           # 4. Generate SHA256 checksums for all release artifacts
-          $files = Get-ChildItem "release-assets\*.exe" | Sort-Object Name
+          $files = Get-ChildItem "release-assets\*" -File |
+            Where-Object { $_.Name -ne "SHA256SUMS.txt" } |
+            Sort-Object Name
           $lines = foreach ($f in $files) {
               $h = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLowerInvariant()
               "$h  $($f.Name)"
@@ -102,6 +116,9 @@ jobs:
           gh release create $tag `
             "release-assets/AppPrivacyLock-Setup-win-x64.exe" `
             "release-assets/AppPrivacyLock-win-x64-portable.exe" `
+            "release-assets/AppPrivacyLock-BrowserReader-win-x64.exe" `
+            "release-assets/AppPrivacyLock-BrowserReader-win-x64-portable.exe" `
+            "release-assets/AppPrivacyLock-win-x64-portable.zip" `
             "release-assets/AppPrivacyLock-win-x64.exe" `
             "release-assets/SHA256SUMS.txt" `
             --title "AppPrivacyLock $tag" `

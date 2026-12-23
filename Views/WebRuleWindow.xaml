@@ -6,12 +6,12 @@
         SizeToContent="Height"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource BgCanvas}"
-        Foreground="{StaticResource TextPrimary}">
+        Background="{DynamicResource BgCanvas}"
+        Foreground="{DynamicResource TextPrimary}">
     <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="680">
         <StackPanel Margin="24,20,24,22">
-            <TextBlock x:Name="HeaderTitleText" Text="添加网页守卫规则" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-            <TextBlock Text="仅在按回车确认访问、点书签/链接或切换至已加载标签页时触发，地址栏打字期间绝不误弹" FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,14"/>
+            <TextBlock x:Name="HeaderTitleText" Text="添加网页守卫规则" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+            <TextBlock Text="仅在按回车确认访问、点书签/链接或切换至已加载标签页时触发，地址栏打字期间绝不误弹" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,14"/>
 
             <Grid Margin="0,0,0,12">
                 <Grid.ColumnDefinitions>
@@ -20,16 +20,16 @@
                     <ColumnDefinition Width="1.25*"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
-                    <TextBlock Text="规则名称" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5"/>
+                    <TextBlock Text="规则名称" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,5"/>
                     <TextBox x:Name="NameBox" Style="{StaticResource DarkTextBox}" Height="35"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2">
-                    <TextBlock Text="网址域名 / 路径 / 标题关键词 *" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5"/>
+                    <TextBlock Text="网址域名 / 路径 / 标题关键词 *" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,5"/>
                     <TextBox x:Name="PatternBox" Style="{StaticResource DarkTextBox}" Height="35"/>
                 </StackPanel>
             </Grid>
 
-            <TextBlock Text="管控模式" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,7"/>
+            <TextBlock Text="管控模式" FontSize="12" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,7"/>
             <Grid Margin="0,0,0,14">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -45,28 +45,28 @@
                 <RadioButton x:Name="PrivacyLockRadio" Grid.Row="0" Grid.Column="0" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" IsChecked="True" Checked="ModeRadio_Changed">
                     <StackPanel>
                         <TextBlock Text="网页隐私锁" FontSize="12.5" FontWeight="SemiBold" Foreground="#93C5FD"/>
-                        <TextBlock Text="回车访问弹遮罩与密码/Hello，验证后放行" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        <TextBlock Text="回车访问弹遮罩与密码/Hello，验证后放行" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     </StackPanel>
                 </RadioButton>
 
                 <RadioButton x:Name="DirectInterceptRadio" Grid.Row="0" Grid.Column="2" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" Checked="ModeRadio_Changed">
                     <StackPanel>
-                        <TextBlock Text="直接拦截 / 重定向" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource WarnFg}"/>
-                        <TextBlock Text="不弹密码框，回车访问直接重定向或关标签" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        <TextBlock Text="直接拦截 / 重定向" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource WarnFg}"/>
+                        <TextBlock Text="不弹密码框，回车访问直接重定向或关标签" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     </StackPanel>
                 </RadioButton>
 
                 <RadioButton x:Name="HardBlockRadio" Grid.Row="2" Grid.Column="0" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" Checked="ModeRadio_Changed">
                     <StackPanel>
-                        <TextBlock Text="官方底层硬屏蔽" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource DangerFg}"/>
-                        <TextBlock Text="浏览器官方策略零闪屏阻断（无视无痕与代理）" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        <TextBlock Text="官方底层硬屏蔽" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource DangerFg}"/>
+                        <TextBlock Text="浏览器官方策略零闪屏阻断（无视无痕与代理）" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     </StackPanel>
                 </RadioButton>
 
                 <RadioButton x:Name="MonitorOnlyRadio" Grid.Row="2" Grid.Column="2" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" Checked="ModeRadio_Changed">
                     <StackPanel>
                         <TextBlock Text="仅监控告警（不拦截）" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399"/>
-                        <TextBlock Text="不弹遮罩不关闭，静默写入高危审计日志" FontSize="11" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        <TextBlock Text="不弹遮罩不关闭，静默写入高危审计日志" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     </StackPanel>
                 </RadioButton>
             </Grid>
@@ -79,7 +79,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="175"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ActionLabelText" Grid.Column="0" Text="取消验证后执行动作" FontSize="12.5" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="ActionLabelText" Grid.Column="0" Text="取消验证后执行动作" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
                         <ComboBox x:Name="InterceptActionCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" SelectionChanged="InterceptActionCombo_SelectionChanged">
                             <ComboBoxItem Content="重定向到指定网址" Tag="redirect"/>
                             <ComboBoxItem Content="关闭该标签页 (Ctrl+W)" Tag="close"/>
@@ -88,7 +88,7 @@
                     </Grid>
 
                     <StackPanel x:Name="RedirectUrlPanel" Margin="0,0,0,10">
-                        <TextBlock Text="重定向目标网址（不污染剪贴板，如 https://www.bing.com 或 about:blank）" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,5"/>
+                        <TextBlock Text="重定向目标网址（不污染剪贴板，如 https://www.bing.com 或 about:blank）" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,0,0,5"/>
                         <TextBox x:Name="RedirectUrlBox" Style="{StaticResource DarkTextBox}" Height="34" Text="about:blank"/>
                     </StackPanel>
 
@@ -99,7 +99,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="140"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="验证通过后临时放行时长" FontSize="12.5" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="0" Text="验证通过后临时放行时长" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
                             <ComboBox x:Name="UnlockDurationCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}">
                                 <ComboBoxItem Content="1 分钟" Tag="60"/>
                                 <ComboBoxItem Content="3 分钟" Tag="180"/>
@@ -115,8 +115,8 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="切走敏感标签页或离开浏览器后立刻重锁" FontSize="12.5" Foreground="{StaticResource TextPrimary}"/>
-                                <TextBlock Text="开启后无需等待超时，切到其他标签页即刻重新上锁" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                                <TextBlock Text="切走敏感标签页或离开浏览器后立刻重锁" FontSize="12.5" Foreground="{DynamicResource TextPrimary}"/>
+                                <TextBlock Text="开启后无需等待超时，切到其他标签页即刻重新上锁" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                             </StackPanel>
                             <CheckBox x:Name="RelockOnTabLeaveCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}"/>
                         </Grid>
@@ -133,38 +133,38 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="为该网站启用独立定时日程" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                            <TextBlock Text="开启后覆盖全局日程（如：仅工作日 09:00-18:00 屏蔽娱乐网站）" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"/>
+                            <TextBlock Text="为该网站启用独立定时日程" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                            <TextBlock Text="开启后覆盖全局日程（如：仅工作日 09:00-18:00 屏蔽娱乐网站）" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                         </StackPanel>
                         <CheckBox x:Name="CustomScheduleCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="CustomScheduleCheckBox_Click"/>
                     </Grid>
 
                     <StackPanel x:Name="CustomSchedulePanel" Visibility="Collapsed" Margin="0,4,0,0">
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                            <TextBlock Text="星期：" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                            <CheckBox x:Name="DayMonCheck" Content="一" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
-                            <CheckBox x:Name="DayTueCheck" Content="二" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
-                            <CheckBox x:Name="DayWedCheck" Content="三" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
-                            <CheckBox x:Name="DayThuCheck" Content="四" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
-                            <CheckBox x:Name="DayFriCheck" Content="五" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
-                            <CheckBox x:Name="DaySatCheck" Content="六" Foreground="{StaticResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
-                            <CheckBox x:Name="DaySunCheck" Content="日" Foreground="{StaticResource TextPrimary}" IsChecked="True"/>
+                            <TextBlock Text="星期：" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <CheckBox x:Name="DayMonCheck" Content="一" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="DayTueCheck" Content="二" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="DayWedCheck" Content="三" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="DayThuCheck" Content="四" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="DayFriCheck" Content="五" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="DaySatCheck" Content="六" Foreground="{DynamicResource TextPrimary}" IsChecked="True" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="DaySunCheck" Content="日" Foreground="{DynamicResource TextPrimary}" IsChecked="True"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="时段：" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock Text="时段：" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <ComboBox x:Name="StartHourCombo" Width="60" Style="{StaticResource DarkComboBox}"/>
-                            <TextBlock Text=":" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
+                            <TextBlock Text=":" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
                             <ComboBox x:Name="StartMinCombo" Width="60" Style="{StaticResource DarkComboBox}"/>
-                            <TextBlock Text="至" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="10,0"/>
+                            <TextBlock Text="至" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="10,0"/>
                             <ComboBox x:Name="EndHourCombo" Width="60" Style="{StaticResource DarkComboBox}"/>
-                            <TextBlock Text=":" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
+                            <TextBlock Text=":" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="4,0"/>
                             <ComboBox x:Name="EndMinCombo" Width="60" Style="{StaticResource DarkComboBox}"/>
                         </StackPanel>
                     </StackPanel>
                 </StackPanel>
             </Border>
 
-            <TextBlock x:Name="ErrorText" Foreground="{StaticResource DangerFg}" FontSize="12" Margin="0,0,0,10" TextWrapping="Wrap" Visibility="Collapsed"/>
+            <TextBlock x:Name="ErrorText" Foreground="{DynamicResource DangerFg}" FontSize="12" Margin="0,0,0,10" TextWrapping="Wrap" Visibility="Collapsed"/>
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,2,0,0">
                 <Button Content="取消" Style="{StaticResource SecondaryButton}" Click="CancelButton_Click" Margin="0,0,10,0" MinWidth="82"/>

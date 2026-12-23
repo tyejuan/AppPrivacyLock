@@ -73,6 +73,14 @@ public partial class LockOverlayWindow : Window
         CenterCardPanel.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
     }
 
+    internal void SetUnlockActionLabel(string label) => UnlockActionLabel.Text = label;
+
+    internal void SetRecoveryMessage(string? message)
+    {
+        RecoveryStatusText.Text = message;
+        RecoveryStatusText.Visibility = message == null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     public void ForceCloseReusable()
     {
         _allowActualClose = true;
@@ -84,10 +92,10 @@ public partial class LockOverlayWindow : Window
         // Intentionally minimal: do not display target app/website name on privacy overlay
     }
 
-    internal void SyncPosition(Win32.RECT rect, bool bringAboveTarget, bool forceTopMost = false)
+    internal bool SyncPosition(Win32.RECT rect, bool forceTopMost = false)
     {
-        if (!IsLoaded)
-            return;
+        if (!IsVisible)
+            return false;
 
         if (_selfHwnd == IntPtr.Zero)
         {
@@ -95,40 +103,84 @@ public partial class LockOverlayWindow : Window
         }
 
         if (_selfHwnd == IntPtr.Zero)
-            return;
+            return false;
 
+        int targetW = Math.Max(120, rect.Width);
+        int targetH = Math.Max(100, rect.Height);
         bool targetIsTopMost = TargetHwnd != IntPtr.Zero &&
             (Win32.GetWindowLong(TargetHwnd, Win32.GWL_EXSTYLE) & 0x00000008) != 0;
-        IntPtr insertAfter = (forceTopMost || targetIsTopMost) ? Win32.HWND_TOPMOST : Win32.HWND_TOP;
 
-        if (!forceTopMost && !bringAboveTarget && TargetHwnd != IntPtr.Zero)
+        uint dpi = TargetHwnd != IntPtr.Zero ? Win32.GetDpiForWindow(TargetHwnd) : 96;
+        double scale = (dpi == 0 ? 96 : dpi) / 96.0;
+        double logicalW = Math.Ceiling(targetW / scale);
+        double logicalH = Math.Ceiling(targetH / scale);
+        if (Math.Abs(Width - logicalW) > 0.5 || Math.Abs(Height - logicalH) > 0.5)
         {
-            IntPtr prev = Win32.GetWindow(TargetHwnd, Win32.GW_HWNDPREV);
-            if (prev != IntPtr.Zero && prev != _selfHwnd)
-            {
-                insertAfter = prev;
-            }
+            Width = logicalW;
+            Height = logicalH;
+            UpdateLayout();
         }
 
-        if (!forceTopMost && !targetIsTopMost)
+        bool wantTopMost = forceTopMost || targetIsTopMost;
+        bool selfIsTopMost = (Win32.GetWindowLong(_selfHwnd, Win32.GWL_EXSTYLE) & 0x00000008) != 0;
+
+        // When dropping from temporary HWND_TOPMOST curtain back to normal relative Z-order,
+        // explicitly clear WS_EX_TOPMOST first because passing a non-topmost HWND to SetWindowPos
+        // on a topmost window does not reliably demote it on Windows.
+        if (!wantTopMost && selfIsTopMost)
         {
-            // Ensure temporary curtain topmost flag is cleared when returning to normal overlay state
-            int ex = Win32.GetWindowLong(_selfHwnd, Win32.GWL_EXSTYLE);
-            if ((ex & 0x00000008) != 0)
-            {
-                Win32.SetWindowPos(_selfHwnd, Win32.HWND_NOTOPMOST, 0, 0, 0, 0,
-                    Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-            }
+            Win32.SetWindowPos(
+                _selfHwnd,
+                Win32.HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
         }
 
-        Win32.SetWindowPos(
-            _selfHwnd,
-            insertAfter,
-            rect.Left,
-            rect.Top,
-            Math.Max(120, rect.Width),
-            Math.Max(100, rect.Height),
-            Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+        // hWndInsertAfter is the window that precedes the cover in Z order.
+        var previous = TargetHwnd != IntPtr.Zero ? Win32.GetWindow(TargetHwnd, Win32.GW_HWNDPREV) : IntPtr.Zero;
+        if (previous == _selfHwnd) previous = Win32.GetWindow(previous, Win32.GW_HWNDPREV);
+        bool previousIsTopMost = previous != IntPtr.Zero &&
+            (Win32.GetWindowLong(previous, Win32.GWL_EXSTYLE) & 8) != 0;
+        IntPtr insertAfter = wantTopMost ? Win32.HWND_TOPMOST :
+            previous == IntPtr.Zero || previousIsTopMost ? Win32.HWND_NOTOPMOST : previous;
+
+        const uint flags = Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW;
+        bool positioned = Win32.SetWindowPos(_selfHwnd, insertAfter, rect.Left, rect.Top, targetW, targetH, flags);
+
+        // Fallback if 'previous' was an elevated/UIPI/transient window or failed to keep us above target
+        if ((!positioned || !IsAboveTarget()) && !wantTopMost && insertAfter != Win32.HWND_NOTOPMOST)
+        {
+            positioned = Win32.SetWindowPos(_selfHwnd, Win32.HWND_NOTOPMOST, rect.Left, rect.Top, targetW, targetH, flags);
+        }
+        if ((!positioned || !IsAboveTarget()) && !wantTopMost)
+        {
+            positioned = Win32.SetWindowPos(_selfHwnd, Win32.HWND_TOPMOST, rect.Left, rect.Top, targetW, targetH, flags);
+        }
+
+        if (!positioned || !Win32.IsWindowVisible(_selfHwnd) || !IsAboveTarget() ||
+            !Win32.GetWindowRect(_selfHwnd, out var actual))
+            return false;
+
+        // Allow +/-2px tolerance for fractional Per-Monitor DPI rounding (125%/150%/175%)
+        const int dpiTolerancePx = 2;
+        return actual.Left <= rect.Left + dpiTolerancePx &&
+            actual.Top <= rect.Top + dpiTolerancePx &&
+            actual.Right >= rect.Right - dpiTolerancePx &&
+            actual.Bottom >= rect.Bottom - dpiTolerancePx;
+    }
+
+    private bool IsAboveTarget()
+    {
+        var window = Win32.GetWindow(TargetHwnd, Win32.GW_HWNDPREV);
+        for (int i = 0; i < 1024 && window != IntPtr.Zero; i++)
+        {
+            if (window == _selfHwnd) return true;
+            window = Win32.GetWindow(window, Win32.GW_HWNDPREV);
+        }
+        return false;
     }
 
     private void UnlockButton_Click(object sender, RoutedEventArgs e)
@@ -140,4 +192,11 @@ public partial class LockOverlayWindow : Window
     {
         MinimizeRequested?.Invoke(TargetHwnd);
     }
+
+    internal event Action<IntPtr>? CloseTabRequested;
+
+    internal void SetCloseTabVisible(bool visible) =>
+        CloseTabButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+
+    private void CloseTabButton_Click(object sender, RoutedEventArgs e) => CloseTabRequested?.Invoke(TargetHwnd);
 }

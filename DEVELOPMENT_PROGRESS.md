@@ -1,11 +1,65 @@
 # AppPrivacyLock 开发进度与交接文档（Codex 接手指南）
 
-> **最后更新**：2026-12-18  
-> **当前最新稳定版本**：`v1.2.8`（Commit `2ff4afa`，工作树干净）  
+> **最后更新**：2026-12-24  
+> **当前最新稳定版本**：`v1.2.21`  
 > **GitHub 仓库**：https://github.com/tyejuan/AppPrivacyLock （Public / MIT License）  
 > **本地项目根目录**：`d:\SynologyDrive\codex\Projects\文件夹加锁\AppPrivacyLock`
 
 ---
+
+## v1.2.21 深度审计与核心稳定性修复
+
+- **修复网页受保护标签「直接点取消」高概率故障**：
+  - `LockOverlayWindow.SyncPosition` 改为 `Math.Ceiling` DPI 逻辑尺寸 + `±2px` 容差，从临时 `HWND_TOPMOST` 退回普通层先显式清除置顶标志并对 UIPI 窗口回退，彻底消除 125%/150%/175% DPI 下误判遮罩失败导致的浏览器闪退最小化；
+  - `BrowserReader` 改为跳过网页 `ControlType.Document` DOM 树的广度优先控件遍历（不再硬编码易变的 `view_21`/`view_1012` 且免受大网页 DOM 拖死），超时/关闭时主动 `Kill()` 防止僵尸进程占用升级文件，缩短冷却并允许关键取消/重定向流程等待冷却结束；
+  - `ExecuteZeroFlashInterceptBehindCurtainAsync` 禁止在 `before.Count <= 0` 时盲发 `Ctrl+W`，支持对复用 `RuntimeId` 与空 `SelectedTab` 的同规则安全复核，增强取消后前台焦点恢复与 `Esc` 按键容错，对 `beforeunload` 阻断给出明确提示；
+  - 补齐 Edge 中文版 `"新建标签页"` / `"空白页"` / `"无标题"` 等识别，消除关掉敏感标签落回新标签页后误入 `KeepForManualRetry` 黑屏；
+  - `MonitorLoop` 增加受遮罩浏览器的自愈扫描兜底，彻底根除 `_pendingBrowserScan` 单次消费丢失导致的“纯黑无按钮死锁”。
+- **修复网页重定向不完美问题**：
+  - `IsExpectedDestination` 在严格维持 HTTPS 不降级、端口与显式路径约束的前提下，兼容真实站点常见的 `www.` / 区域子域（如 `bing.com` → `cn.bing.com/?mkt=zh-CN`）与根域名路径/参数跳转；
+  - `HasReachedRedirectDestination` 兼容 Chrome / Edge 中文版 / Firefox 的 `about:blank` 本地化标题；
+  - `SendUrlTextAndEnter` 改为先 `Ctrl+A` + `BackSpace` 清空再输入，并在回车前通过 `VK_DELETE` 消除地址栏内联历史自动补全；延迟重定向确认成功后自动归还浏览器前台焦点。
+- **修复系统级与体验隐患**：
+  - `SystemGuardianService.UpdateDesktopPolicies` 先显式创建非易失父键 `HKLM\Software\AppPrivacyLock` 再创建易失子键 `DesktopPolicyCache`，根除全新装机下 Win32 Error 1021 导致引擎 B 硬屏蔽失效的问题；
+  - `GetDesktopSessions` 单会话查询失败改为 `continue` 容错；`WebPolicyService.CanWriteMachinePolicyDirectly` 在服务未运行且处于管理员权限下允许直接同步与卸载清理；
+  - `AppGuardService` 分离应用防重弹 250ms 冷却与 `PromptBusy`，消除切入网页锁时的 250ms 假死窗口；
+  - 浏览器任务栏悬停缩略图保护（`ProtectBrowserPreview`）收窄为仅在浏览器被保护遮罩覆盖时生效，普通浏览恢复正常缩略图；补齐 `AppAppearance` 悬停/按下色阶与 `TabMaskWindow` 主题适配。
+- **回归测试**：新增 36/36 自动化回归校验（含真实 WPF 遮罩/皮肤/Z 序测试与真实网站重定向用例）。
+
+## v1.2.13 – v1.2.20 阶段迭代（多主题 / 多会话 / 任务栏预览保护 / Chrome 实测）
+
+- 新增多主题外观与 6 套皮肤系统（`Services/AppAppearance.cs`：跟随系统/浅色/深色 × Mist/Stone/Iris），全界面动态画刷与 DWM 深浅标题栏同步。
+- 新增 `WindowRecovery.ProtectTaskbarPreview` 与 `WindowInputLocks` 失败重试追踪，并在主程序退出时通过 `App.RunExitCleanup` 隔离每步清理异常。
+- `SystemGuardianService` 扩展支持多活跃桌面会话（含 RDP 场景）独立守护与多桌面网页策略合并（`WebPolicyService.MergeDesktopPolicies`）。
+- 回归测试扩展至 `Tests/WindowRegression.cs`（`--windows`）与 `Tests/ChromeRegression.cs`（`--chrome`）。
+
+## v1.2.12 阶段记录
+
+- 应用与网页遮罩验证实际 Z 序和覆盖范围后才拦截输入；切换到临时置顶幕布后按目标 Z 序归位。TabMaskWindow 的样式与鼠标穿透保持原有行为。
+- 应用与网页守卫分别标记本程序禁用的窗口输入，透明模式记录原分层属性。主程序重新启动后，在重新执行保护前恢复仍存活的目标窗口，并先把可见目标最小化。不使用磁盘记录窗口状态。
+- 网页读取器在浏览器提供选中标签身份时将其用于授权复核。重定向确认目标地址再撤罩，读取故障时根据已知页面判断是否需要最小化。
+- 守护服务管道的连接、读写均有时限；覆盖安装等待原服务退出，并尝试恢复原本运行中的服务。
+
+## v1.2.11 本地候选版（尚未提交或发布）
+
+- 现有网页 UI Automation 操作集中到同一只读读取器进程。读取器使用独立文件名 `AppPrivacyLock-BrowserReader.exe`，避免 SYSTEM 守护服务把它误认为桌面主程序。安装包、单文件打包脚本和 Release 工作流都必须携带该侧车程序。UIA 挂起由子进程看门限时终止，主托盘进程可继续运行。
+- 网页授权按当前浏览器 HWND 与本次页面身份保存，同页命中的隐私规则一次认证，使用最短授权期限与最严格离开重锁策略。跨页、隐藏、销毁窗口会撤销当前页面授权。
+- 解锁前必须创建并校验遮罩。遮罩按目标 DPI 设置 WPF 尺寸，并直接插入目标浏览器上方。遮罩持续校验期间如定位失败则最小化浏览器。验证浮条设为遮罩的 owned window，可从任务栏恢复，并在其它窗口打断时取消过期验证。
+- 回归测试包含 19 项逻辑测试及一个真实 WPF 窗口层级/最小化恢复/弹窗打断测试。当前真实浏览器切标签和 SYSTEM 服务重启实测尚未完成。
+- 独立读取器需与主程序 exe 放在同一目录。GitHub 便携发布会提供包含两者的 ZIP，安装包也会同时部署两者。
+
+## v1.2.10 本地候选版（尚未提交或发布）
+
+- 针对网页重复取消、任务栏恢复后重复验证和解锁浮条被遮挡，给网页扫描添加代次校验。预遮罩不再直接禁用输入，实际验证期间禁止旧扫描覆盖浮条。恢复时短暂读不到网址不单独视为离开页面，完全相同的隐私规则共用一次验证。
+- 解锁浮条使用独立任务栏窗口样式，点击空白遮罩可找回当前验证窗口。关闭标签时只发一次关闭命令，缺少标签变化证据时再检查地址。无法确认仍保留手动处理入口。
+- 已通过 15 项逻辑回归测试。真实浏览器任务栏恢复、连续取消及浮条层级仍待实测。
+
+## v1.2.9 本地候选版（尚未提交或发布）
+
+- 托盘隐藏主窗口恢复时结合近期输入触发验证。取消网页保护时核验前台窗口，单次发送关闭请求，通过 UIA 标签数量、选中项及标题判断变化，未确认时保留遮罩。仍需实测 Telegram、微信以及同标题连续标签和离开确认页。
+- 重叠规则按强力屏蔽、直接拦截、隐私锁依次处理。全锁撤销临时放行，修复短时离开重锁、标题锁残留、路径匹配和配置导入状态。维护窗口使用密码或 Hello，忘记密码先在主程序重置。
+- 浏览器策略仅清理新版有明确写入记录的值。v1.2.8 的旧记录无法证明具体槽位归属，可能保留旧屏蔽项。诊断默认关闭，可通过环境变量 `APPPRIVACYLOCK_DIAGNOSTICS=1` 开启本地事件日志。
+- 零第三方依赖回归测试运行 `dotnet run --project Tests/Regression.csproj -c Release`。普通测试还原可能覆盖发布资产，打包前可用 `dotnet restore AppPrivacyLock.csproj -p:RuntimeIdentifier=win-x64 -p:PublishSingleFile=true -p:SelfContained=false -p:EnableRuntimePackDownload=false -p:NuGetAudit=false` 恢复发布目标。
 
 ## 一、项目定位与核心原则（必读约束）
 

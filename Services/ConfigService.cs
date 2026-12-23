@@ -17,6 +17,9 @@ public class ConfigService : IDisposable
         WriteIndented = true
     };
 
+    private readonly object _backupLock = new();
+    private int _backupGeneration;
+    private Task? _latestBackup;
     private readonly object _syncLock = new();
     private readonly bool _readOnlyMode;
     private readonly string _configDirectory;
@@ -58,12 +61,17 @@ public class ConfigService : IDisposable
     {
         Directory.CreateDirectory(_configDirectory);
 
+        bool encryptedEvidence = File.Exists(_encryptedConfigPath) || File.Exists(_lockoutStatePath);
+        bool priorConfig = encryptedEvidence || File.Exists(_legacyPlainConfigPath);
         // 1. Primary: encrypted config.dat
         AppConfig? loaded = TryLoadEncryptedFile();
 
         // 2. Fallback & Tamper/Deletion Auto-Recovery: Registry mirror
         if (loaded == null)
         {
+            using var key = Registry.CurrentUser.OpenSubKey(RegistrySubKey);
+            encryptedEvidence |= key?.GetValue(RegistryConfigValueName) != null;
+            priorConfig |= encryptedEvidence;
             loaded = TryLoadFromRegistryBackup();
             if (loaded != null)
             {
@@ -79,6 +87,7 @@ public class ConfigService : IDisposable
             {
                 try
                 {
+                    priorConfig = encryptedEvidence = true;
                     loaded = DecryptConfigBlob(svcBackup);
                     if (loaded != null)
                     {
@@ -93,7 +102,7 @@ public class ConfigService : IDisposable
         }
 
         // 4. One-time migration from legacy plaintext config.json (v0.1/v0.2)
-        if (loaded == null && File.Exists(_legacyPlainConfigPath))
+        if (loaded == null && !encryptedEvidence && File.Exists(_legacyPlainConfigPath))
         {
             loaded = TryLoadLegacyPlaintext();
             if (loaded != null)
@@ -102,6 +111,8 @@ public class ConfigService : IDisposable
             }
         }
 
+        if (loaded == null && priorConfig)
+            throw new InvalidDataException("已有配置无法解密或读取。已保留原文件，请检查 Windows 账户、权限和备份后重试。");
         AppConfig result = loaded ?? new AppConfig();
         foreach (var app in result.ProtectedApps)
         {
@@ -193,7 +204,7 @@ public class ConfigService : IDisposable
         }
         catch
         {
-            // Ignore
+            Diagnostics.Report("注册表配置读取失败");
         }
         return null;
     }
@@ -211,12 +222,23 @@ public class ConfigService : IDisposable
         }
     }
 
+    private static AppConfig? ParseConfig(string json)
+    {
+        var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
+        if (config?.ProtectedApps == null || config.WebRules == null || config.TitleLockRules == null ||
+            config.ProtectedApps.Any(a => a == null) || config.WebRules.Any(w => w == null) ||
+            config.TitleLockRules.Any(t => t == null) ||
+            string.IsNullOrEmpty(config.PasswordHash) != string.IsNullOrEmpty(config.PasswordSalt))
+            return null;
+        return config;
+    }
+
     private AppConfig? TryLoadLegacyPlaintext()
     {
         try
         {
             string json = File.ReadAllText(_legacyPlainConfigPath);
-            return JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
+            return ParseConfig(json);
         }
         catch
         {
@@ -230,11 +252,24 @@ public class ConfigService : IDisposable
         try
         {
             string json = Encoding.UTF8.GetString(plainBytes);
-            return JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
+            return ParseConfig(json);
         }
         finally
         {
             CryptographicOperations.ZeroMemory(plainBytes);
+        }
+    }
+
+    public void ReplaceConfig(AppConfig next)
+    {
+        var old = Config;
+        Config = next;
+        try { Save(); }
+        catch
+        {
+            Config = old;
+            Save();
+            throw;
         }
     }
 
@@ -292,12 +327,20 @@ public class ConfigService : IDisposable
             }
             catch
             {
-                // Keep app functional even if registry write is restricted
+                Diagnostics.Report("注册表备份写入失败");
             }
 
             // 3. Asynchronously mirror encrypted blob to SYSTEM Guardian Service (C:\ProgramData) if running
-            byte[] copyForService = encryptedBytes;
-            _ = Task.Run(() => GuardianIpc.SyncEncryptedBackup(copyForService));
+            int generation = Interlocked.Increment(ref _backupGeneration);
+            _latestBackup = Task.Run(() =>
+            {
+                lock (_backupLock)
+                {
+                    if (generation != Volatile.Read(ref _backupGeneration)) return;
+                    if (!GuardianIpc.SyncEncryptedBackup(encryptedBytes))
+                        Diagnostics.Report("服务备份不可用");
+                }
+            });
         }
     }
 
@@ -705,6 +748,7 @@ public class ConfigService : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        try { _latestBackup?.Wait(800); } catch (Exception ex) { Diagnostics.Report("服务备份失败", ex); }
         _lockedConfigStream?.Dispose();
         _lockedConfigStream = null;
     }

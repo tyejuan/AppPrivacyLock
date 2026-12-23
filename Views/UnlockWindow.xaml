@@ -7,7 +7,7 @@
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         AllowsTransparency="False"
-        Background="#111723"
+        Background="{DynamicResource BgSurface}"
         ResizeMode="NoResize"
         Topmost="True"
         ShowInTaskbar="True">
@@ -19,8 +19,8 @@
                       UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
 
-    <Border Background="#111723"
-            BorderBrush="#27344B"
+    <Border Background="{DynamicResource BgSurface}"
+            BorderBrush="{DynamicResource BorderStrong}"
             BorderThickness="1">
         <StackPanel Margin="12,12,12,10">
             <!-- Scheme B: Ultra-clean Spotlight Single-Row Unlock Bar (Zero Title / Zero Privacy Leak) -->
@@ -54,13 +54,13 @@
                         Width="38"
                         Height="40"
                         CornerRadius="8"
-                        Background="#182131"
-                        BorderBrush="#253147"
+                        Background="{DynamicResource BgSurfaceElevated}"
+                        BorderBrush="{DynamicResource BorderSubtle}"
                         BorderThickness="1"
                         Margin="0,0,8,0"
                         Visibility="Collapsed">
                     <Path Data="{StaticResource IconLock}"
-                          Stroke="#60A5FA"
+                          Stroke="{DynamicResource AccentText}"
                           StrokeThickness="1.8"
                           StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round"
@@ -77,8 +77,8 @@
                                  KeyDown="PasswordInput_KeyDown"
                                  PasswordChanged="PasswordInput_PasswordChanged"/>
                     <TextBlock x:Name="PasswordPlaceholder"
-                               Text="输入密码按回车解锁"
-                               Foreground="#64748B"
+                               Text="输入密码"
+                               Foreground="{DynamicResource TextMuted}"
                                FontSize="12.5"
                                VerticalAlignment="Center"
                                Margin="13,0,10,0"
@@ -107,7 +107,7 @@
                 <!-- Right: Instant Unlock Arrow Button -->
                 <Button x:Name="UnlockPasswordButton"
                         Grid.Column="2"
-                        Style="{StaticResource SuccessButton}"
+                        Style="{StaticResource PrimaryButton}"
                         Click="UnlockPasswordButton_Click"
                         Width="42"
                         Height="40"
@@ -128,7 +128,7 @@
             <!-- Inline Error / Brute-Force Cooldown Message (Collapsed unless needed) -->
             <TextBlock x:Name="StatusMessageText"
                        Text=""
-                       Foreground="{StaticResource DangerFg}"
+                       Foreground="{DynamicResource DangerFg}"
                        FontSize="11.5"
                        TextWrapping="Wrap"
                        Margin="4,8,4,0"
@@ -145,7 +145,7 @@
                            Grid.Column="0"
                            Text="按 Esc 取消"
                            FontSize="11"
-                           Foreground="#64748B"
+                           Foreground="{DynamicResource TextMuted}"
                            VerticalAlignment="Center"/>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -154,25 +154,25 @@
                             Style="{StaticResource GhostButton}"
                             Click="ForgotPasswordButton_Click"
                             FontSize="11"
-                            Foreground="#94A3B8"
+                            Foreground="{DynamicResource TextSecondary}"
                             Padding="6,2"
                             Margin="0,0,6,0"
                             Visibility="Collapsed"/>
-                    <Button Content="取消"
+                    <Button x:Name="CancelButton" Content="取消"
                             Style="{StaticResource GhostButton}"
                             Click="CancelButton_Click"
                             FontSize="11"
-                            Foreground="#94A3B8"
+                            Foreground="{DynamicResource TextSecondary}"
                             Padding="6,2"/>
                 </StackPanel>
             </Grid>
 
             <!-- Expandable Recovery Key Panel (shown only when user clicks "忘记密码") -->
             <StackPanel x:Name="RecoveryPanel" Margin="2,10,2,2" Visibility="Collapsed">
-                <Border Height="1" Background="#1F293B" Margin="0,0,0,10"/>
+                <Border Height="1" Background="{DynamicResource BgSurfaceElevated}" Margin="0,0,0,10"/>
                 <TextBlock Text="输入应急恢复密钥（APLK-XXXX-XXXX-XXXX-XXXX）"
                            FontSize="11.5"
-                           Foreground="{StaticResource TextSecondary}"
+                           Foreground="{DynamicResource TextSecondary}"
                            Margin="0,0,0,6"/>
                 <TextBox x:Name="RecoveryKeyInput"
                          Style="{StaticResource DarkTextBox}"

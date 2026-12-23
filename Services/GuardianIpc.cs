@@ -87,17 +87,20 @@ public static class GuardianIpc
     }
 
     private static string? SendCommand(string command, int timeoutMs)
+        => SendCommandAsync(command, timeoutMs).GetAwaiter().GetResult();
+
+    private static async Task<string?> SendCommandAsync(string command, int timeoutMs)
     {
         try
         {
-            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.None);
-            client.Connect(timeoutMs);
+            using var deadline = new CancellationTokenSource(timeoutMs);
+            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(deadline.Token).ConfigureAwait(false);
 
-            using var writer = new StreamWriter(client, Encoding.UTF8, bufferSize: 4096, leaveOpen: true) { AutoFlush = true };
             using var reader = new StreamReader(client, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
 
-            writer.WriteLine(command);
-            return reader.ReadLine();
+            await client.WriteAsync(Encoding.UTF8.GetBytes(command + "\n"), deadline.Token).ConfigureAwait(false);
+            return await reader.ReadLineAsync(deadline.Token).ConfigureAwait(false);
         }
         catch
         {

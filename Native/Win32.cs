@@ -15,8 +15,11 @@ internal static class Win32
     public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     public const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
 
-    public const byte VK_CONTROL = 0x11;
+    public const byte VK_BACK = 0x08;
     public const byte VK_RETURN = 0x0D;
+    public const byte VK_CONTROL = 0x11;
+    public const byte VK_DELETE = 0x2E;
+    public const byte VK_A_KEY = 0x41;
     public const byte VK_L_KEY = 0x4C;
     public const byte VK_W = 0x57;
     public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -53,11 +56,17 @@ internal static class Win32
     public const uint RDW_FRAME = 0x0400;
 
     public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+    public const int DWMWA_FORCE_ICONIC_REPRESENTATION = 7;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    public const int DWMWA_DISALLOW_PEEK = 11;
+    public const int DWMWA_EXCLUDED_FROM_PEEK = 12;
     public const int DWMWA_CLOAKED = 14;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_BORDER_COLOR = 34;
+
+    [DllImport("dwmapi.dll")]
+    internal static extern int DwmInvalidateIconicBitmaps(IntPtr hwnd);
 
     public const int DWMWCP_ROUND = 2;
 
@@ -294,6 +303,9 @@ internal static class Win32
     public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
     [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetWindowPos(
         IntPtr hWnd,
@@ -315,9 +327,12 @@ internal static class Win32
     [DllImport("user32.dll")]
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
-    public static void SendCtrlWOnly()
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowEnabled(IntPtr hwnd);
+
+    public static bool SendCtrlWOnly()
     {
-        SendKeyCombo(VK_CONTROL, VK_W);
+        return SendKeyCombo(VK_CONTROL, VK_W);
     }
 
     public static void SendCtrlWToWindow(IntPtr targetHwnd)
@@ -330,16 +345,34 @@ internal static class Win32
         SendKeyCombo(VK_CONTROL, VK_W);
     }
 
-    public static void TypeUrlAndEnter(string targetUrl)
+    public static bool TypeUrlAndEnter(string targetUrl, IntPtr expectedWindow = default)
+    {
+        if (expectedWindow != IntPtr.Zero && GetForegroundWindow() != expectedWindow) return false;
+        if (!SendCtrlLOnly()) return false;
+        Thread.Sleep(45);
+        return SendUrlTextAndEnter(targetUrl, expectedWindow);
+    }
+
+    internal static bool SendCtrlLOnly() => SendKeyCombo(VK_CONTROL, VK_L_KEY);
+
+    internal static bool SendUrlTextAndEnter(string targetUrl, IntPtr expectedWindow)
     {
         string normalizedUrl = NormalizeRedirectUrl(targetUrl);
-        SendKeyCombo(VK_CONTROL, VK_L_KEY);
-        Thread.Sleep(45);
 
-        var inputs = new List<INPUT>(normalizedUrl.Length * 2 + 2);
+        if (expectedWindow != IntPtr.Zero && GetForegroundWindow() != expectedWindow) return false;
+
+        // Explicitly select-all + BackSpace first so we NEVER append to an existing URL if caret was mid-string
+        if (!SendKeyCombo(VK_CONTROL, VK_A_KEY)) return false;
+
+        var typeInputs = new List<INPUT>(normalizedUrl.Length * 2 + 2)
+        {
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_BACK, dwFlags = 0 } } },
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_BACK, dwFlags = KEYEVENTF_KEYUP } } }
+        };
+
         foreach (char ch in normalizedUrl)
         {
-            inputs.Add(new INPUT
+            typeInputs.Add(new INPUT
             {
                 type = INPUT_KEYBOARD,
                 u = new InputUnion
@@ -347,7 +380,7 @@ internal static class Win32
                     ki = new KEYBDINPUT { wVk = 0, wScan = ch, dwFlags = KEYEVENTF_UNICODE }
                 }
             });
-            inputs.Add(new INPUT
+            typeInputs.Add(new INPUT
             {
                 type = INPUT_KEYBOARD,
                 u = new InputUnion
@@ -357,19 +390,24 @@ internal static class Win32
             });
         }
 
-        inputs.Add(new INPUT
-        {
-            type = INPUT_KEYBOARD,
-            u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = 0 } }
-        });
-        inputs.Add(new INPUT
-        {
-            type = INPUT_KEYBOARD,
-            u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = KEYEVENTF_KEYUP } }
-        });
+        INPUT[] typeArr = typeInputs.ToArray();
+        if (expectedWindow != IntPtr.Zero && GetForegroundWindow() != expectedWindow) return false;
+        if (SendInput((uint)typeArr.Length, typeArr, Marshal.SizeOf<INPUT>()) != (uint)typeArr.Length)
+            return false;
 
-        INPUT[] arr = inputs.ToArray();
-        SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+        // Brief settle so Chromium/Edge inline autocomplete (if any) renders, then VK_DELETE strips
+        // any highlighted inline history suffix before committing with Enter.
+        Thread.Sleep(25);
+        if (expectedWindow != IntPtr.Zero && GetForegroundWindow() != expectedWindow) return false;
+
+        var commitInputs = new INPUT[]
+        {
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_DELETE, dwFlags = 0 } } },
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_DELETE, dwFlags = KEYEVENTF_KEYUP } } },
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = 0 } } },
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = KEYEVENTF_KEYUP } } }
+        };
+        return SendInput((uint)commitInputs.Length, commitInputs, Marshal.SizeOf<INPUT>()) == (uint)commitInputs.Length;
     }
 
     /// <summary>
@@ -403,7 +441,10 @@ internal static class Win32
         return "https://" + s;
     }
 
-    private static void SendKeyCombo(byte modifierVk, byte keyVk)
+    [DllImport("user32.dll")]
+    internal static extern short GetAsyncKeyState(int virtualKey);
+
+    private static bool SendKeyCombo(byte modifierVk, byte keyVk)
     {
         var inputs = new INPUT[]
         {
@@ -412,7 +453,7 @@ internal static class Win32
             new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = keyVk, dwFlags = KEYEVENTF_KEYUP } } },
             new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = modifierVk, dwFlags = KEYEVENTF_KEYUP } } }
         };
-        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length;
     }
 
     public static void MinimizeAllOtherTopLevelWindows(IntPtr excludeSelfHwnd)
@@ -460,7 +501,7 @@ internal static class Win32
     public static void EnableDarkTitleBar(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return;
-        int dark = 1;
+        int dark = AppPrivacyLock.Services.AppAppearance.IsDark ? 1 : 0;
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, Marshal.SizeOf<int>());
     }
 

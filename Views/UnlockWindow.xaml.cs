@@ -93,6 +93,12 @@ public partial class UnlockWindow : Window
         Win32.SetTransitionsDisabled(hwnd, true);
         Win32.EnableDarkTitleBar(hwnd);
         Win32.EnableNativeRoundedBorder(hwnd);
+        if (_reusableMode)
+        {
+            const int WS_EX_APPWINDOW = 0x00040000;
+            int style = Win32.GetWindowLong(hwnd, Win32.GWL_EXSTYLE);
+            Win32.SetWindowLong(hwnd, Win32.GWL_EXSTYLE, (style | WS_EX_APPWINDOW) & ~Win32.WS_EX_TOOLWINDOW);
+        }
     }
 
     public void PreWarm()
@@ -104,12 +110,10 @@ public partial class UnlockWindow : Window
         Left = -32000;
         Top = -32000;
         ShowActivated = false;
-        ShowInTaskbar = false;
         Show();
         ApplyNativeZeroAnimationStyle();
         Hide();
         ShowActivated = true;
-        ShowInTaskbar = true;
 
         _ = RefreshHelloAvailabilityAsync();
     }
@@ -137,9 +141,11 @@ public partial class UnlockWindow : Window
     {
         _sessionId++;
         _pendingTcs?.TrySetResult(false);
-        _pendingTcs = new TaskCompletionSource<bool>();
+        _pendingTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         IsAuthenticated = false;
 
+        WindowState = WindowState.Normal;
+        ShowInTaskbar = true;
         ApplyPromptContent(targetTitle, reasonMessage);
         UpdateLayout();
         CenterOnRelevantMonitor(targetHwnd);
@@ -147,12 +153,15 @@ public partial class UnlockWindow : Window
         Show();
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
         Win32.SetTransitionsDisabled(hwnd, true);
+        RaisePrompt(hwnd);
         Win32.ForceForegroundWindow(hwnd);
         Activate();
         Focus();
 
         UpdateLockoutState();
-        if (_configService.HasPassword() && PasswordInput.IsEnabled)
+        if (RecoveryPanel.Visibility == Visibility.Visible)
+            RecoveryKeyInput.Focus();
+        else if (_configService.HasPassword() && PasswordInput.IsEnabled)
         {
             PasswordInput.Focus();
             Keyboard.Focus(PasswordInput);
@@ -166,16 +175,31 @@ public partial class UnlockWindow : Window
         return _pendingTcs.Task;
     }
 
+    private static void RaisePrompt(IntPtr hwnd)
+    {
+        Win32.SetWindowPos(hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+            Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+    }
+
+    internal void DismissForTargetChange()
+    {
+        if (_reusableMode && IsVisible) CompleteSession(false);
+    }
+
     public void BringExistingToFront()
     {
-        if (_isClosed || !IsVisible)
+        if (_isClosed || !IsVisible || !IsEnabled || _isVerifyingHello)
             return;
 
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        RaisePrompt(hwnd);
         Win32.ForceForegroundWindow(hwnd);
         Activate();
         Focus();
-        if (_configService.HasPassword() && PasswordInput.IsEnabled)
+        if (RecoveryPanel.Visibility == Visibility.Visible)
+            RecoveryKeyInput.Focus();
+        else if (_configService.HasPassword() && PasswordInput.IsEnabled)
         {
             PasswordInput.Focus();
             Keyboard.Focus(PasswordInput);
@@ -309,7 +333,9 @@ public partial class UnlockWindow : Window
         Focus();
         UpdateLockoutState();
 
-        if (_configService.HasPassword() && PasswordInput.IsEnabled)
+        if (RecoveryPanel.Visibility == Visibility.Visible)
+            RecoveryKeyInput.Focus();
+        else if (_configService.HasPassword() && PasswordInput.IsEnabled)
         {
             PasswordInput.Focus();
             Keyboard.Focus(PasswordInput);
@@ -524,6 +550,11 @@ public partial class UnlockWindow : Window
 
     private void ForgotPasswordButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_configService.IsReadOnlyMode)
+        {
+            ShowError("请先在主程序使用恢复密钥重置密码，再进行维护。");
+            return;
+        }
         ForgotPasswordButton.Visibility = Visibility.Collapsed;
         RecoveryPanel.Visibility = Visibility.Visible;
         UpdateLayout();
@@ -557,6 +588,7 @@ public partial class UnlockWindow : Window
 
     private void VerifyRecoveryKeyAndReset()
     {
+        if (_configService.IsReadOnlyMode) return;
         int remaining = _configService.GetRemainingLockoutSeconds();
         if (remaining > 0)
         {
@@ -582,18 +614,6 @@ public partial class UnlockWindow : Window
         }
 
         _configService.ResetPasswordFailures();
-
-        if (_configService.IsReadOnlyMode)
-        {
-            System.Windows.MessageBox.Show(
-                this,
-                "应急恢复密钥验证通过！本次维护操作已授权放行。\n（如需重置独立密码，请在主程序界面中操作。）",
-                "验证通过",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
-            CompleteSession(true);
-            return;
-        }
 
         var resetWindow = new SetPasswordWindow(_configService, _auditLogService, skipOldPasswordVerification: true)
         {

@@ -33,7 +33,7 @@ public sealed class OpenBrowserTabInfo
 /// - 打字输入新网址时绝不误弹；但停留在已加载的受保护网页上点击地址栏无法逃避超时重锁；
 /// - 拖动浏览器窗口时先瞬时隐藏遮罩条，停稳后立刻重新贴合（零残影），且 Z 序不压盖右键菜单与弹窗。
 /// </summary>
-public class WebGuardService : IDisposable
+public partial class WebGuardService : IDisposable
 {
     private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -78,20 +78,29 @@ public class WebGuardService : IDisposable
 
     private readonly object _stateLock = new();
     private readonly AutoResetEvent _wakeEvent = new(false);
-    private readonly Dictionary<IntPtr, AutomationElement?> _addressBarCache = new();
-    private readonly Dictionary<string, (long UnlockedAtTicks, long UntilTicks)> _unlockedRules = new(StringComparer.OrdinalIgnoreCase);
+    private GuardDecisions.PageGrant? _pageGrant;
     private readonly Dictionary<string, HashSet<string>> _learnedTabTitlesByRule = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _lastMatchedUnlockedRuleIds = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<IntPtr, long> _redirectCooldownUntilTicks = new();
     private readonly ConcurrentDictionary<string, long> _alertCooldownUntilTicks = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<IntPtr, (string Url, string CleanTitle)> _lastCommittedPageByHwnd = new();
-    private readonly ConcurrentDictionary<IntPtr, (string Title, int Streak)> _cancelStreakByHwnd = new();
-
+    private readonly ConcurrentDictionary<IntPtr, (string Url, string CleanTitle, string? Selected)> _lastCommittedPageByHwnd = new();
     private LockOverlayWindow? _reusableWebOverlay;
+    private readonly DispatcherTimer _coverTimer;
+    private uint _coveredPid;
+    private bool _maintainingCover;
+    private int _scanGeneration;
+    private long _pendingBrowserScan;
+    private IntPtr _manualRetryWindow;
+    private sealed record PendingRedirect(IntPtr Window, string Destination, string SourceTitle);
+    private PendingRedirect? _unconfirmedRedirect;
+    private (string Target, string? SelectedTab)? _interceptedTab;
+    private int _authorizationEpoch;
+    private readonly object _policySync = new();
+    private int _policyGeneration;
+
     private IntPtr _overlayTargetHwnd;
     private WebGuardRule? _overlayActiveRule;
     private string _overlayDisplayTarget = string.Empty;
-    private readonly HashSet<IntPtr> _disabledBrowserWindows = new();
+    private readonly WindowInputLocks _disabledBrowserWindows = new(WindowRecovery.WebInput);
+    private readonly HashSet<IntPtr> _previewProtectedWindows = new();
 
     private readonly List<TabMaskWindow> _tabMaskPool = new();
     private const int MaxTabMasks = 8;
@@ -123,6 +132,12 @@ public class WebGuardService : IDisposable
         _appGuardService = appGuardService;
         _auditLogService = auditLogService;
         _dispatcher = dispatcher;
+        _coverTimer = new DispatcherTimer(DispatcherPriority.Render, dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(90)
+        };
+        _coverTimer.Tick += (_, _) => MaintainCover();
+        RegisterReaderClient();
     }
 
     public void Start()
@@ -134,39 +149,7 @@ public class WebGuardService : IDisposable
         _lastHardBlockSignature = ComputeActiveHardBlockSignature();
         SyncHardBlockPoliciesAsync();
 
-        _dispatcher.BeginInvoke(() =>
-        {
-            if (_disposed) return;
-
-            var placeholder = new ProtectedAppItem { Id = "__web_reusable__", DisplayName = "网页隐私锁" };
-            _reusableWebOverlay = new LockOverlayWindow(IntPtr.Zero, placeholder, reusableMode: true);
-            _reusableWebOverlay.UnlockRequested += (_, target) =>
-            {
-                if (_overlayActiveRule != null && target != IntPtr.Zero)
-                {
-                    HandleMatchedWebPageOnUi(target, _overlayActiveRule, "browser", _overlayDisplayTarget);
-                }
-            };
-            _reusableWebOverlay.MinimizeRequested += target =>
-            {
-                if (Win32.IsWindow(target))
-                {
-                    Win32.EnableWindow(target, true);
-                    _disabledBrowserWindows.Remove(target);
-                    Win32.ShowWindow(target, Win32.SW_MINIMIZE);
-                }
-                HideWebOverlayOnUi();
-            };
-            _reusableWebOverlay.PreWarm();
-
-            for (int i = 0; i < 3; i++)
-            {
-                var mask = new TabMaskWindow();
-                mask.PreWarm();
-                _tabMaskPool.Add(mask);
-            }
-        });
-
+        InitializeOverlays();
         _appGuardService.WindowActivityObserved += OnWindowActivityObserved;
 
         var token = _cts.Token;
@@ -177,6 +160,45 @@ public class WebGuardService : IDisposable
         };
         _workerThread.SetApartmentState(ApartmentState.STA);
         _workerThread.Start();
+    }
+
+    internal void InitializeOverlays()
+    {
+        _dispatcher.VerifyAccess();
+        {
+            var placeholder = new ProtectedAppItem { Id = "__web_reusable__", DisplayName = "网页隐私锁" };
+            _reusableWebOverlay = new LockOverlayWindow(IntPtr.Zero, placeholder, reusableMode: true);
+            _reusableWebOverlay.PreviewMouseLeftButtonDown += (_, _) =>
+            {
+                if (_promptInFlight && !_curtainTransitionInFlight) _appGuardService.RaiseActivePrompt();
+            };
+            _reusableWebOverlay.UnlockRequested += (_, target) => RecoverCoveredPageOnUi(target);
+            _reusableWebOverlay.CloseTabRequested += async target =>
+            {
+                if (_disposed || _promptInFlight || _curtainTransitionInFlight || _manualRetryWindow != target ||
+                    _overlayTargetHwnd != target || _overlayActiveRule is not { } rule ||
+                    _interceptedTab is not { SelectedTab: not null } source) return;
+                await ExecuteZeroFlashInterceptBehindCurtainAsync(target, rule, "浏览器", source.Target,
+                    interceptedPage: source, closeAfterRedirectFailure: true);
+            };
+            _reusableWebOverlay.MinimizeRequested += target =>
+            {
+                if (_overlayTargetHwnd != target) return;
+                Interlocked.Increment(ref _scanGeneration);
+                _authorizationEpoch++;
+                Win32.ShowWindowAsync(target, Win32.SW_MINIMIZE);
+                // MaintainCover releases input and hides the curtain once the browser is minimized.
+            };
+            _reusableWebOverlay.PreWarm();
+
+            for (int i = 0; i < 3; i++)
+            {
+                var mask = new TabMaskWindow();
+                mask.PreWarm();
+                _tabMaskPool.Add(mask);
+            }
+        }
+
     }
 
     /// <summary>
@@ -197,7 +219,38 @@ public class WebGuardService : IDisposable
         if (_disposed)
             return;
 
+        if (eventType == Win32.EVENT_OBJECT_DESTROY)
+            _previewProtectedWindows.Remove(hwnd);
+
+        if (eventType is Win32.EVENT_OBJECT_DESTROY or Win32.EVENT_OBJECT_HIDE or Win32.EVENT_SYSTEM_MINIMIZESTART)
+        {
+            lock (_stateLock)
+            {
+                if (_pageGrant?.Window == hwnd && (_pageGrant.RelockOnLeave || eventType == Win32.EVENT_OBJECT_DESTROY))
+                    _pageGrant = null;
+            }
+            if (eventType == Win32.EVENT_OBJECT_DESTROY) _lastCommittedPageByHwnd.TryRemove(hwnd, out _);
+        }
+        if (eventType == Win32.EVENT_SYSTEM_FOREGROUND && _promptInFlight &&
+            !_curtainTransitionInFlight && hwnd != _overlayTargetHwnd &&
+            Win32.IsStandardTopLevelWindow(hwnd) && TryGetBrowserProcessName(hwnd, out _))
+        {
+            // A second browser needs its own scan; never move the only cover away from
+            // a visible protected window or interpret an interruption as a cancel.
+            _dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+            {
+                if (_disposed || !_promptInFlight || _curtainTransitionInFlight ||
+                    _overlayTargetHwnd == IntPtr.Zero || hwnd == _overlayTargetHwnd ||
+                    Win32.GetForegroundWindow() != hwnd || _reusableWebOverlay == null) return;
+                _authorizationEpoch++;
+                _appGuardService.DismissWebPrompt(_reusableWebOverlay);
+                Win32.ShowWindowAsync(_overlayTargetHwnd, Win32.SW_MINIMIZE);
+            });
+        }
+        if (hwnd == _overlayTargetHwnd && !_curtainTransitionInFlight)
+            _dispatcher.BeginInvoke(DispatcherPriority.Send, MaintainCover);
         if (eventType is Win32.EVENT_SYSTEM_FOREGROUND
+            or Win32.EVENT_SYSTEM_MINIMIZEEND
             or Win32.EVENT_OBJECT_NAMECHANGE
             or Win32.EVENT_SYSTEM_MINIMIZESTART)
         {
@@ -217,27 +270,66 @@ public class WebGuardService : IDisposable
         }
     }
 
+    public void ResetAfterImport()
+    {
+        HideWebOverlayOnUi();
+        HideAllTabMasksOnUi();
+        lock (_learnedTabTitlesByRule) _learnedTabTitlesByRule.Clear();
+        _lastCommittedPageByHwnd.Clear();
+        LockAllWebRules();
+    }
+
     public void LockAllWebRules(string reason = "已重新锁定全部网页隐私规则")
     {
         lock (_stateLock)
         {
-            _unlockedRules.Clear();
-            _lastMatchedUnlockedRuleIds.Clear();
+            Interlocked.Increment(ref _scanGeneration);
+            _authorizationEpoch++;
+            _manualRetryWindow = IntPtr.Zero;
+            _pageGrant = null;
         }
-        _wakeEvent.Set();
+        bool changed = false;
+        foreach (var rule in _configService.Config.WebRules)
+        {
+            if (rule.TempAllowUntilUtcTicks == 0) continue;
+            changed = true;
+            rule.TempAllowUntilUtcTicks = 0;
+            rule.NotifyStatusChanged();
+        }
+        if (_overlayTargetHwnd != IntPtr.Zero)
+            Interlocked.Exchange(ref _pendingBrowserScan, _overlayTargetHwnd.ToInt64());
+        SyncHardBlockPoliciesAsync();
+        if (changed)
+        {
+            try { _configService.Save(); }
+            catch (Exception ex) { Diagnostics.Report("撤销临时授权保存失败", ex); Log("临时授权已撤销，配置保存失败"); }
+        }
         Log(reason);
         RulesStateChanged?.Invoke();
     }
 
     public void SyncHardBlockPoliciesAsync()
     {
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.BeginInvoke(SyncHardBlockPoliciesAsync);
+            return;
+        }
+        if (_disposed) return;
+        RefreshBrowserPreviewProtection();
         _wakeEvent.Set();
+        var payload = WebPolicyService.BuildEffectivePayload(_configService.Config);
+        int generation = Interlocked.Increment(ref _policyGeneration);
         _ = Task.Run(() =>
         {
-            if (_disposed)
-                return;
-
-            bool ok = WebPolicyService.SyncPolicies(_configService.Config, out string msg);
+            bool ok;
+            string msg;
+            lock (_policySync)
+            {
+                if (_disposed || generation != Volatile.Read(ref _policyGeneration)) return;
+                ok = WebPolicyService.SyncPolicies(payload, out msg);
+            }
+            if (_disposed || generation != Volatile.Read(ref _policyGeneration)) return;
             _lastPolicyStatus = msg;
             if (!string.IsNullOrWhiteSpace(msg))
             {
@@ -252,140 +344,132 @@ public class WebGuardService : IDisposable
 
     public static Task<List<OpenBrowserTabInfo>> EnumerateOpenBrowserTabsAsync()
     {
-        var tcs = new TaskCompletionSource<List<OpenBrowserTabInfo>>();
-        var thread = new Thread(() =>
+        return Task.Run(() => ReadBrowser(IntPtr.Zero, "picker").Pages ?? new List<OpenBrowserTabInfo>());
+    }
+
+    private static List<OpenBrowserTabInfo> EnumerateInReader()
+    {
+        var results = new List<OpenBrowserTabInfo>();
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        try
         {
-            var results = new List<OpenBrowserTabInfo>();
-            var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            try
+            var browserWindows = new List<(IntPtr Hwnd, string ProcName)>();
+            Win32.EnumWindows((hwnd, _) =>
             {
-                var browserWindows = new List<(IntPtr Hwnd, string ProcName)>();
-                Win32.EnumWindows((hwnd, _) =>
-                {
-                    if (!Win32.IsStandardTopLevelWindow(hwnd))
-                        return true;
-
-                    if (TryGetBrowserProcessName(hwnd, out string procName))
-                    {
-                        browserWindows.Add((hwnd, procName));
-                    }
+                if (!Win32.IsStandardTopLevelWindow(hwnd))
                     return true;
-                }, IntPtr.Zero);
 
-                foreach (var (hwnd, procName) in browserWindows)
+                if (TryGetBrowserProcessName(hwnd, out string procName))
                 {
-                    string friendlyBrowser = GetFriendlyBrowserName(procName);
-                    string winTitle = CleanBrowserTitle(Win32.GetWindowTitle(hwnd));
+                    browserWindows.Add((hwnd, procName));
+                }
+                return true;
+            }, IntPtr.Zero);
 
-                    try
+            foreach (var (hwnd, procName) in browserWindows)
+            {
+                string friendlyBrowser = GetFriendlyBrowserName(procName);
+                string winTitle = CleanBrowserTitle(Win32.GetWindowTitle(hwnd));
+
+                try
+                {
+                    var root = AutomationElement.FromHandle(hwnd);
+                    if (root == null)
+                        continue;
+
+                    string activeUrl = string.Empty;
+                    var addr = FindAddressBarElement(root, procName);
+                    if (addr != null &&
+                        addr.TryGetCurrentPattern(ValuePattern.Pattern, out object? vpObj) &&
+                        vpObj is ValuePattern vp)
                     {
-                        var root = AutomationElement.FromHandle(hwnd);
-                        if (root == null)
-                            continue;
+                        activeUrl = (vp.Current.Value ?? string.Empty).Trim();
+                    }
 
-                        string activeUrl = string.Empty;
-                        var addr = FindAddressBarElement(root, procName);
-                        if (addr != null &&
-                            addr.TryGetCurrentPattern(ValuePattern.Pattern, out object? vpObj) &&
-                            vpObj is ValuePattern vp)
+                    if (!string.IsNullOrWhiteSpace(activeUrl) && !IsInternalNewTabUrl(activeUrl))
+                    {
+                        string host = ExtractHostOrPattern(activeUrl);
+                        string key = $"URL|{host}";
+                        if (!string.IsNullOrWhiteSpace(host) && seenKeys.Add(key))
                         {
-                            activeUrl = (vp.Current.Value ?? string.Empty).Trim();
-                        }
-
-                        if (!string.IsNullOrWhiteSpace(activeUrl) && !IsInternalNewTabUrl(activeUrl))
-                        {
-                            string host = ExtractHostOrPattern(activeUrl);
-                            string key = $"URL|{host}";
-                            if (!string.IsNullOrWhiteSpace(host) && seenKeys.Add(key))
+                            results.Add(new OpenBrowserTabInfo
                             {
-                                results.Add(new OpenBrowserTabInfo
-                                {
-                                    BrowserDisplayName = friendlyBrowser,
-                                    Title = string.IsNullOrWhiteSpace(winTitle) ? host : winTitle,
-                                    Url = activeUrl,
-                                    SuggestedName = MakeConciseName(winTitle, host),
-                                    SuggestedPattern = host,
-                                    IsActiveTab = true
-                                });
-                            }
-                        }
-
-                        var tabItems = root.FindAll(
-                            TreeScope.Descendants,
-                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-
-                        for (int i = 0; i < tabItems.Count; i++)
-                        {
-                            try
-                            {
-                                string rawName = tabItems[i].Current.Name ?? string.Empty;
-                                string cleanTabTitle = CleanBrowserTitle(rawName);
-                                if (string.IsNullOrWhiteSpace(cleanTabTitle) || IsNewTabTitle(cleanTabTitle))
-                                    continue;
-
-                                if (!string.IsNullOrWhiteSpace(winTitle) &&
-                                    !string.IsNullOrWhiteSpace(activeUrl) &&
-                                    string.Equals(cleanTabTitle, winTitle, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    continue;
-                                }
-
-                                string keyword = ExtractConciseKeyword(cleanTabTitle);
-                                string key = $"TITLE|{cleanTabTitle}";
-                                if (seenKeys.Add(key))
-                                {
-                                    results.Add(new OpenBrowserTabInfo
-                                    {
-                                        BrowserDisplayName = friendlyBrowser,
-                                        Title = cleanTabTitle,
-                                        Url = string.Empty,
-                                        SuggestedName = MakeConciseName(cleanTabTitle, keyword),
-                                        SuggestedPattern = keyword,
-                                        IsActiveTab = false
-                                    });
-                                }
-                            }
-                            catch
-                            {
-                                // Skip stale tab node
-                            }
+                                BrowserDisplayName = friendlyBrowser,
+                                Title = string.IsNullOrWhiteSpace(winTitle) ? host : winTitle,
+                                Url = activeUrl,
+                                SuggestedName = MakeConciseName(winTitle, host),
+                                SuggestedPattern = host,
+                                IsActiveTab = true
+                            });
                         }
                     }
-                    catch
+
+                    var tabItems = FindBrowserTabItems(root);
+
+                    for (int i = 0; i < tabItems.Count; i++)
                     {
-                        if (!string.IsNullOrWhiteSpace(winTitle) && !IsNewTabTitle(winTitle))
+                        try
                         {
-                            string keyword = ExtractConciseKeyword(winTitle);
-                            if (seenKeys.Add($"TITLE|{winTitle}"))
+                            string rawName = tabItems[i].Current.Name ?? string.Empty;
+                            string cleanTabTitle = CleanBrowserTitle(rawName);
+                            if (string.IsNullOrWhiteSpace(cleanTabTitle) || IsNewTabTitle(cleanTabTitle))
+                                continue;
+
+                            if (!string.IsNullOrWhiteSpace(winTitle) &&
+                                !string.IsNullOrWhiteSpace(activeUrl) &&
+                                string.Equals(cleanTabTitle, winTitle, StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            string keyword = ExtractConciseKeyword(cleanTabTitle);
+                            string key = $"TITLE|{cleanTabTitle}";
+                            if (seenKeys.Add(key))
                             {
                                 results.Add(new OpenBrowserTabInfo
                                 {
                                     BrowserDisplayName = friendlyBrowser,
-                                    Title = winTitle,
-                                    SuggestedName = MakeConciseName(winTitle, keyword),
+                                    Title = cleanTabTitle,
+                                    Url = string.Empty,
+                                    SuggestedName = MakeConciseName(cleanTabTitle, keyword),
                                     SuggestedPattern = keyword,
-                                    IsActiveTab = true
+                                    IsActiveTab = false
                                 });
                             }
+                        }
+                        catch
+                        {
+                            // Skip stale tab node
+                        }
+                    }
+                }
+                catch
+                {
+                    if (!string.IsNullOrWhiteSpace(winTitle) && !IsNewTabTitle(winTitle))
+                    {
+                        string keyword = ExtractConciseKeyword(winTitle);
+                        if (seenKeys.Add($"TITLE|{winTitle}"))
+                        {
+                            results.Add(new OpenBrowserTabInfo
+                            {
+                                BrowserDisplayName = friendlyBrowser,
+                                Title = winTitle,
+                                SuggestedName = MakeConciseName(winTitle, keyword),
+                                SuggestedPattern = keyword,
+                                IsActiveTab = true
+                            });
                         }
                     }
                 }
             }
-            catch
-            {
-                // Return gathered results
-            }
-
-            tcs.TrySetResult(results);
-        })
+        }
+        catch
         {
-            IsBackground = true,
-            Name = "AppPrivacyLock.TabEnumeratorSTA"
-        };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        return tcs.Task;
+            // Return gathered results
+        }
+
+        return results;
     }
 
     public static bool IsRuleActiveBySchedule(AppConfig config, WebGuardRule rule, DateTime localNow)
@@ -440,6 +524,7 @@ public class WebGuardService : IDisposable
         long nextPolicyMaintenanceTicks = Environment.TickCount64 + 4000;
         long nextCachePruneTicks = Environment.TickCount64 + 15000;
         long nextTabMaskScanTicks = 0;
+        long nextReaderWarningTicks = 0;
 
         while (!token.IsCancellationRequested)
         {
@@ -454,25 +539,29 @@ public class WebGuardService : IDisposable
                 if (nowTicks >= nextPolicyMaintenanceTicks)
                 {
                     nextPolicyMaintenanceTicks = nowTicks + 4000;
-                    RunPolicyMaintenance();
+                    _dispatcher.BeginInvoke(() => { if (!_disposed) RunPolicyMaintenance(); });
                 }
 
                 if (nowTicks >= nextCachePruneTicks)
                 {
                     nextCachePruneTicks = nowTicks + 15000;
-                    foreach (IntPtr stale in _addressBarCache.Keys.Where(h => !Win32.IsWindow(h)).ToList())
+                    foreach (IntPtr stale in _lastCommittedPageByHwnd.Keys.Where(h => !Win32.IsWindow(h)).ToList())
                     {
-                        _addressBarCache.Remove(stale);
-                        _redirectCooldownUntilTicks.TryRemove(stale, out _);
                         _lastCommittedPageByHwnd.TryRemove(stale, out _);
                     }
                 }
 
+                int scan = Volatile.Read(ref _scanGeneration);
+                bool CurrentScan() => !_disposed && !_promptInFlight && !_curtainTransitionInFlight &&
+                    scan == Volatile.Read(ref _scanGeneration);
+                if (!CurrentScan()) continue;
+
                 if (!_configService.Config.ProtectionEnabled || !_configService.Config.WebGuardEnabled)
                 {
-                    ProcessRelockOnTabLeave(currentMatchedRuleIds: null, isSameBrowserTabSwitch: false, fgIsOwnProcess: false, nowTicks);
+                    RevokePage();
                     _dispatcher.BeginInvoke(() =>
                     {
+                        if (!CurrentScan()) return;
                         HideWebOverlayOnUi();
                         HideAllTabMasksOnUi();
                     });
@@ -484,9 +573,10 @@ public class WebGuardService : IDisposable
                 bool auditVisits = _configService.Config.EnableWebVisitAuditLog;
                 if (activeRules.Count == 0 && !auditVisits)
                 {
-                    ProcessRelockOnTabLeave(currentMatchedRuleIds: null, isSameBrowserTabSwitch: false, fgIsOwnProcess: false, nowTicks);
+                    RevokePage();
                     _dispatcher.BeginInvoke(() =>
                     {
+                        if (!CurrentScan()) return;
                         HideWebOverlayOnUi();
                         HideAllTabMasksOnUi();
                     });
@@ -494,37 +584,45 @@ public class WebGuardService : IDisposable
                 }
 
                 IntPtr fgHwnd = Win32.GetForegroundWindow();
+                // EnableWindow(false) can shift focus to the curtain or another window.
+                // Scan the covered browser if a follow-up scan was queued OR if an active cover has no
+                // prompt/manual-retry UI (prevents blank-curtain deadlock if a single-shot scan was preempted).
+                var pending = new IntPtr(Interlocked.Exchange(ref _pendingBrowserScan, 0));
+                IntPtr coveredHwnd = Volatile.Read(ref _overlayTargetHwnd);
+                IntPtr manualRetryHwnd = Volatile.Read(ref _manualRetryWindow);
+                bool scanningCoveredBrowser = false;
+                if (pending != IntPtr.Zero && pending == coveredHwnd && Win32.IsWindow(pending))
+                {
+                    fgHwnd = pending;
+                    scanningCoveredBrowser = true;
+                }
+                else if (coveredHwnd != IntPtr.Zero &&
+                         manualRetryHwnd != coveredHwnd &&
+                         Win32.IsWindow(coveredHwnd) &&
+                         Win32.IsWindowVisible(coveredHwnd) &&
+                         !Win32.IsIconic(coveredHwnd) &&
+                         (fgHwnd == IntPtr.Zero || IsOwnProcessWindow(fgHwnd)))
+                {
+                    fgHwnd = coveredHwnd;
+                    scanningCoveredBrowser = true;
+                }
                 bool fgIsSelf = IsOwnProcessWindow(fgHwnd);
 
                 if (fgHwnd == IntPtr.Zero || !Win32.IsStandardTopLevelWindow(fgHwnd) || Win32.IsIconic(fgHwnd))
                 {
-                    ProcessRelockOnTabLeave(currentMatchedRuleIds: null, isSameBrowserTabSwitch: false, fgIsOwnProcess: fgIsSelf, nowTicks);
+                    if (!fgIsSelf) LeavePage(nowTicks);
                     _dispatcher.BeginInvoke(HideAllTabMasksOnUi);
-                    SyncExistingOverlayPosition(IntPtr.Zero);
                     continue;
                 }
 
                 if (!TryGetBrowserProcessName(fgHwnd, out string browserName))
                 {
-                    ProcessRelockOnTabLeave(currentMatchedRuleIds: null, isSameBrowserTabSwitch: false, fgIsOwnProcess: fgIsSelf, nowTicks);
+                    if (!fgIsSelf) LeavePage(nowTicks);
                     _dispatcher.BeginInvoke(HideAllTabMasksOnUi);
-                    SyncExistingOverlayPosition(IntPtr.Zero);
                     continue;
                 }
 
-                IntPtr prevBrowser = new IntPtr(Interlocked.Exchange(ref _lastBrowserHwndLong, fgHwnd.ToInt64()));
-                bool sameBrowserAsBefore = fgHwnd == prevBrowser;
-
-                if (_curtainTransitionInFlight)
-                {
-                    // Curtain is currently covering a cancel-close or redirect transition; never lift it prematurely!
-                    continue;
-                }
-
-                if (_redirectCooldownUntilTicks.TryGetValue(fgHwnd, out long cooldownUntil) && nowTicks < cooldownUntil)
-                {
-                    continue;
-                }
+                Interlocked.Exchange(ref _lastBrowserHwndLong, fgHwnd.ToInt64());
 
                 // Fast-path (<0.1ms): check window title against keyword rules & exact learned titles BEFORE UIA call
                 // so switching from a normal tab to a previously-seen sensitive tab drops the dark curtain in <3ms
@@ -536,31 +634,55 @@ public class WebGuardService : IDisposable
                     var fastHit = FindFastTitlePreDropRule(
                         activeRules.Where(r => r.Mode != WebRuleMode.MonitorAlertOnly).ToList(),
                         fastCleanTitle);
-                    if (fastHit != null && !IsRuleTemporarilyUnlocked(fastHit.Id, nowTicks))
+                    if (fastHit != null && !IsLastPageGranted(fgHwnd, fastCleanTitle, fastHit.Id, nowTicks))
                     {
                         _dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
                         {
-                            if (!_disposed && !_curtainTransitionInFlight)
+                            if (CurrentScan() && Win32.GetForegroundWindow() == fgHwnd &&
+                                _manualRetryWindow != fgHwnd && !IsLastPageGranted(fgHwnd, fastCleanTitle, fastHit.Id, Environment.TickCount64))
                             {
                                 HideAllTabMasksOnUi();
-                                ShowReusableWebOverlayOnUi(fgHwnd, fastHit, fastCleanTitle, keepCurtainTopMost: true);
+                                ShowReusableWebOverlayOnUi(fgHwnd, fastHit, fastCleanTitle, previewOnly: true);
                             }
                         });
                     }
                 }
 
-                var (rawAddressUrl, addressBarHasFocus) = TryReadBrowserUrl(fgHwnd, browserName);
+                var reading = ReadBrowser(fgHwnd, "address");
+                if (!reading.Success)
+                {
+                    if (nowTicks >= nextReaderWarningTicks)
+                    {
+                        nextReaderWarningTicks = nowTicks + 10000;
+                        Log("浏览器读取暂不可用，无法确认当前网页。");
+                    }
+                    var lastUrl = _lastCommittedPageByHwnd.TryGetValue(fgHwnd, out var lastPage) ? lastPage.Url : "";
+                    bool knownProtected = FindAllMatchingRules(activeRules, lastUrl, fastRawTitle)
+                        .Any(r => r.Mode != WebRuleMode.MonitorAlertOnly);
+                    if (knownProtected)
+                        _dispatcher.BeginInvoke(() =>
+                        {
+                            if (CurrentScan() && Win32.GetForegroundWindow() == fgHwnd)
+                                MinimizeUncovered(fgHwnd);
+                        });
+                    else if (scanningCoveredBrowser)
+                        _dispatcher.BeginInvoke(() => { if (CurrentScan()) KeepForManualRetry(fgHwnd); });
+                    continue;
+                }
+                var (rawAddressUrl, addressBarHasFocus) = (reading.Url, reading.Focused);
+                if (!CurrentScan()) continue;
                 string rawTitle = Win32.GetWindowTitle(fgHwnd);
                 string cleanTitle = CleanBrowserTitle(rawTitle);
 
                 string evalUrl = rawAddressUrl;
                 string evalTitle = rawTitle;
 
-                if (addressBarHasFocus)
+                if (addressBarHasFocus && !scanningCoveredBrowser)
                 {
                     // Distinguish "actively typing a new URL draft" vs "sitting on an already-loaded sensitive page and clicking address bar"
                     if (_lastCommittedPageByHwnd.TryGetValue(fgHwnd, out var committed) &&
                         !string.IsNullOrWhiteSpace(committed.Url) &&
+                        committed.Selected == reading.Selected &&
                         AreSameCommittedUrl(rawAddressUrl, committed.Url))
                     {
                         // User merely clicked the address bar of an already loaded page -> still enforce relock!
@@ -569,14 +691,19 @@ public class WebGuardService : IDisposable
                     }
                     else
                     {
-                        // User is genuinely typing/autocompleting a new URL -> never pop unlock dialog before Enter!
-                        MaybeUpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks, ref nextTabMaskScanTicks);
+                        // Release a speculative title mask when the address is still a draft.
+                        _dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+                        {
+                            if (CurrentScan() && _overlayTargetHwnd == fgHwnd && !_disabledBrowserWindows.Contains(fgHwnd))
+                                HideWebOverlayOnUi();
+                        });
+                        MaybeUpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks, ref nextTabMaskScanTicks, reading);
                         continue;
                     }
                 }
                 else
                 {
-                    _lastCommittedPageByHwnd[fgHwnd] = (rawAddressUrl, cleanTitle);
+                    _lastCommittedPageByHwnd[fgHwnd] = (rawAddressUrl, cleanTitle, reading.Selected);
                 }
 
                 if (auditVisits && (!string.IsNullOrWhiteSpace(evalUrl) || !string.IsNullOrWhiteSpace(cleanTitle)))
@@ -602,49 +729,46 @@ public class WebGuardService : IDisposable
 
                 // 2. Enforceable rules
                 var enforceableMatches = matchedRules.Where(r => r.Mode != WebRuleMode.MonitorAlertOnly).ToList();
-                var currentMatchedIds = new HashSet<string>(enforceableMatches.Select(r => r.Id), StringComparer.OrdinalIgnoreCase);
+                string displayTarget = !string.IsNullOrWhiteSpace(evalUrl) ? evalUrl : cleanTitle;
+                if (!string.IsNullOrWhiteSpace(evalUrl) || IsNewTabTitle(cleanTitle) || enforceableMatches.Count > 0)
+                    LeavePage(nowTicks, fgHwnd, displayTarget, reading.Selected);
 
-                ProcessRelockOnTabLeave(currentMatchedIds, isSameBrowserTabSwitch: sameBrowserAsBefore, fgIsOwnProcess: false, nowTicks);
-
-                WebGuardRule? matchedRule = enforceableMatches.FirstOrDefault();
+                WebGuardRule? matchedRule = GuardDecisions.SelectRule(enforceableMatches,
+                    id => IsGranted(fgHwnd, displayTarget, id, nowTicks, reading.Selected));
                 if (matchedRule == null)
                 {
-                    _dispatcher.BeginInvoke(DispatcherPriority.Send, HideWebOverlayOnUi);
-                    MaybeUpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks, ref nextTabMaskScanTicks);
-                    continue;
-                }
-
-                if (IsRuleTemporarilyUnlocked(matchedRule.Id, nowTicks))
-                {
-                    lock (_stateLock)
+                    if (scanningCoveredBrowser && string.IsNullOrWhiteSpace(evalUrl) && !IsNewTabTitle(cleanTitle))
                     {
-                        _lastMatchedUnlockedRuleIds.Add(matchedRule.Id);
+                        _dispatcher.BeginInvoke(() => { if (CurrentScan()) KeepForManualRetry(fgHwnd); });
+                        continue;
                     }
-                    _dispatcher.BeginInvoke(DispatcherPriority.Send, HideWebOverlayOnUi);
-                    MaybeUpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks, ref nextTabMaskScanTicks);
+                    _dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+                    {
+                        if (CurrentScan() && _overlayTargetHwnd == fgHwnd) HideWebOverlayOnUi();
+                    });
+                    MaybeUpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks, ref nextTabMaskScanTicks, reading);
                     continue;
                 }
 
                 _dispatcher.BeginInvoke(DispatcherPriority.Send, HideAllTabMasksOnUi);
-                string displayTarget = !string.IsNullOrWhiteSpace(evalUrl) ? evalUrl : cleanTitle;
-
                 if (matchedRule.Mode == WebRuleMode.DirectIntercept)
                 {
-                    _dispatcher.BeginInvoke(DispatcherPriority.Send, () => HandleDirectInterceptOnUi(fgHwnd, matchedRule, browserName, displayTarget));
+                    _dispatcher.BeginInvoke(DispatcherPriority.Send, () => { if (CurrentScan()) HandleDirectInterceptOnUi(fgHwnd, matchedRule, browserName, displayTarget, reading.Selected); });
                 }
                 else
                 {
-                    _dispatcher.BeginInvoke(DispatcherPriority.Send, () => HandleMatchedWebPageOnUi(fgHwnd, matchedRule, browserName, displayTarget));
+                    _dispatcher.BeginInvoke(DispatcherPriority.Send, () => { if (CurrentScan()) HandleMatchedWebPageOnUi(fgHwnd, matchedRule, browserName, displayTarget, reading.Selected); });
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Keep STA monitor loop resilient
+                Diagnostics.Report("网页监控失败", ex);
             }
         }
     }
 
-    private void MaybeUpdateBackgroundTabMasks(IntPtr fgHwnd, List<WebGuardRule> activeRules, long nowTicks, ref long nextTabMaskScanTicks)
+    private void MaybeUpdateBackgroundTabMasks(IntPtr fgHwnd, List<WebGuardRule> activeRules, long nowTicks,
+        ref long nextTabMaskScanTicks, Reading reading)
     {
         if (!_configService.Config.HideSensitiveTabTitles)
         {
@@ -659,7 +783,7 @@ public class WebGuardService : IDisposable
         if (nowTicks >= nextTabMaskScanTicks)
         {
             nextTabMaskScanTicks = nowTicks + 140;
-            UpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks);
+            UpdateBackgroundTabMasks(fgHwnd, activeRules, nowTicks, reading);
         }
     }
 
@@ -670,7 +794,7 @@ public class WebGuardService : IDisposable
         return !string.IsNullOrWhiteSpace(na) && string.Equals(na, nb, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void UpdateBackgroundTabMasks(IntPtr browserHwnd, List<WebGuardRule> activeRules, long nowTicks)
+    private void UpdateBackgroundTabMasks(IntPtr browserHwnd, List<WebGuardRule> activeRules, long nowTicks, Reading reading)
     {
         var maskRules = activeRules.Where(r => r.Mode != WebRuleMode.MonitorAlertOnly).ToList();
         if (maskRules.Count == 0 || _promptInFlight || _overlayTargetHwnd != IntPtr.Zero)
@@ -683,26 +807,20 @@ public class WebGuardService : IDisposable
 
         try
         {
-            var root = AutomationElement.FromHandle(browserHwnd);
-            if (root == null || !Win32.TryGetAccurateWindowRect(browserHwnd, out var winRect))
+            var tabRead = ReadBrowser(browserHwnd, "tabs");
+            var tabs = tabRead.Tabs;
+            if (tabs == null || !Win32.TryGetAccurateWindowRect(browserHwnd, out var winRect))
             {
                 _dispatcher.BeginInvoke(HideAllTabMasksOnUi);
                 return;
             }
 
-            var tabItems = root.FindAll(
-                TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
-
-            for (int i = 0; i < tabItems.Count && rectsToMask.Count < MaxTabMasks; i++)
+            foreach (var tab in tabs)
             {
-                AutomationElement tab = tabItems[i];
+                if (rectsToMask.Count >= MaxTabMasks) break;
                 try
                 {
-                    if (tab.Current.IsOffscreen)
-                        continue;
-
-                    string rawName = tab.Current.Name ?? string.Empty;
+                    string rawName = tab.Name;
                     if (string.IsNullOrWhiteSpace(rawName))
                         continue;
 
@@ -710,21 +828,17 @@ public class WebGuardService : IDisposable
                     if (string.IsNullOrWhiteSpace(cleanTabName) || IsNewTabTitle(cleanTabName))
                         continue;
 
-                    bool isSelected = false;
-                    if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object? selObj) &&
-                        selObj is SelectionItemPattern selPat)
-                    {
-                        isSelected = selPat.Current.IsSelected;
-                    }
-
+                    bool isSelected = tab.Selected;
+                    if (isSelected && IsConfirmedBlankTab(reading, tabRead.Selected, cleanTabName))
+                        continue;
                     WebGuardRule? hitRule = FindMatchingRuleForTabTitle(maskRules, cleanTabName);
                     if (hitRule == null)
                         continue;
 
-                    if (isSelected && IsRuleTemporarilyUnlocked(hitRule.Id, nowTicks))
+                    if (isSelected && IsLastPageGranted(browserHwnd, cleanTabName, hitRule.Id, nowTicks))
                         continue;
 
-                    Rect r = tab.Current.BoundingRectangle;
+                    Rect r = new(tab.X, tab.Y, tab.Width, tab.Height);
                     if (r.IsEmpty || r.Width < 36 || r.Height < 14)
                         continue;
 
@@ -761,6 +875,11 @@ public class WebGuardService : IDisposable
 
         _dispatcher.BeginInvoke(DispatcherPriority.Send, () => ApplyTabMasksOnUi(browserHwnd, rectsToMask));
     }
+
+    internal static bool IsConfirmedBlankTab(Reading address, string? selectedTab, string cleanTitle) =>
+        address.Success && !address.Focused && address.Selected != null && address.Selected == selectedTab &&
+        string.Equals(address.Url, "about:blank", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(cleanTitle, "about:blank", StringComparison.OrdinalIgnoreCase);
 
     private void ApplyTabMasksOnUi(IntPtr browserHwnd, List<(int Left, int Top, int Width, int Height)> rects)
     {
@@ -893,54 +1012,37 @@ public class WebGuardService : IDisposable
         return null;
     }
 
-    private void ProcessRelockOnTabLeave(HashSet<string>? currentMatchedRuleIds, bool isSameBrowserTabSwitch, bool fgIsOwnProcess, long nowTicks)
+    private void RevokePage()
     {
-        if (fgIsOwnProcess)
-            return;
+        lock (_stateLock) _pageGrant = null;
+    }
 
-        List<string> snapshot;
+    private void LeavePage(long now, IntPtr hwnd = default, string target = "", string? selected = null)
+    {
         lock (_stateLock)
         {
-            if (_lastMatchedUnlockedRuleIds.Count == 0)
-                return;
-            snapshot = _lastMatchedUnlockedRuleIds.ToList();
+            if (_pageGrant is not { } grant || now < grant.Started) return;
+            if (now >= grant.Until) { _pageGrant = null; return; }
+            if (!grant.RelockOnLeave || grant.Matches(hwnd, target, selected) ||
+                GuardDecisions.DeferRelock(hwnd != IntPtr.Zero, now - grant.Started)) return;
+            _pageGrant = null;
         }
-
-        var rulesSnapshot = GetRulesSnapshotSafe();
-
-        foreach (string prevRuleId in snapshot)
-        {
-            if (currentMatchedRuleIds != null && currentMatchedRuleIds.Contains(prevRuleId))
-                continue;
-
-            var rule = rulesSnapshot.FirstOrDefault(r =>
-                string.Equals(r.Id, prevRuleId, StringComparison.OrdinalIgnoreCase));
-
-            bool shouldRelock = false;
-            lock (_stateLock)
-            {
-                if (_unlockedRules.TryGetValue(prevRuleId, out var state))
-                {
-                    long requiredGraceMs = isSameBrowserTabSwitch ? 0 : 600;
-                    if (rule is { RelockOnTabLeave: true } && (nowTicks - state.UnlockedAtTicks) >= requiredGraceMs)
-                    {
-                        _unlockedRules.Remove(prevRuleId);
-                        shouldRelock = true;
-                    }
-                }
-                _lastMatchedUnlockedRuleIds.Remove(prevRuleId);
-            }
-
-            if (shouldRelock && rule != null)
-            {
-                Log($"已离开敏感标签页，立即重锁网页规则：{rule.Name}");
-                _auditLogService.Record(AuditLevel.Info, "网页隐私锁", $"已离开「{rule.Name}」({rule.Pattern}) 标签页，自动重新上锁");
-            }
-        }
+        _auditLogService.Record(AuditLevel.Info, "网页隐私锁", "已离开受保护页面，自动重新上锁");
     }
+
+    private bool IsGranted(IntPtr hwnd, string target, string id, long now, string? selected)
+    {
+        lock (_stateLock) return _pageGrant?.Allows(hwnd, target, id, now, selected) == true;
+    }
+
+    private bool IsLastPageGranted(IntPtr hwnd, string title, string id, long now) =>
+        _lastCommittedPageByHwnd.TryGetValue(hwnd, out var last) && last.CleanTitle == title &&
+        IsGranted(hwnd, string.IsNullOrEmpty(last.Url) ? title : last.Url, id, now, last.Selected);
 
     private void RunPolicyMaintenance()
     {
+        _disabledBrowserWindows.RetryPending();
+        RefreshBrowserPreviewProtection();
         bool configChanged = false;
         long utcNowTicks = DateTime.UtcNow.Ticks;
 
@@ -973,6 +1075,54 @@ public class WebGuardService : IDisposable
                 RulesStateChanged?.Invoke();
             });
         }
+    }
+
+    private void RefreshBrowserPreviewProtection()
+    {
+        bool hasActiveRules = GetActiveEvaluationRules(DateTime.Now)
+            .Any(rule => rule.Mode != WebRuleMode.MonitorAlertOnly);
+        if (!hasActiveRules)
+        {
+            RestoreBrowserPreviews();
+            return;
+        }
+
+        // Scope taskbar preview hiding strictly to browsers currently under an active cover
+        // so normal safe browsing keeps normal Windows taskbar thumbnails.
+        IntPtr covered = Volatile.Read(ref _overlayTargetHwnd);
+        foreach (IntPtr hwnd in _previewProtectedWindows.ToList())
+        {
+            if (hwnd == covered && Win32.IsWindow(hwnd))
+                continue;
+            if (Win32.IsWindow(hwnd))
+                WindowRecovery.RestoreTaskbarPreview(hwnd);
+            _previewProtectedWindows.Remove(hwnd);
+        }
+    }
+
+    private void ProtectBrowserPreview(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || _previewProtectedWindows.Contains(hwnd) || !Win32.IsWindow(hwnd)) return;
+        _previewProtectedWindows.Add(hwnd);
+        if (!WindowRecovery.ProtectTaskbarPreview(hwnd))
+            Diagnostics.Report("浏览器任务栏预览保护未完全应用");
+    }
+
+    private void RestoreBrowserPreview(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !_previewProtectedWindows.Remove(hwnd)) return;
+        if (Win32.IsWindow(hwnd))
+            WindowRecovery.RestoreTaskbarPreview(hwnd);
+    }
+
+    private void RestoreBrowserPreviews()
+    {
+        foreach (IntPtr hwnd in _previewProtectedWindows)
+        {
+            if (Win32.IsWindow(hwnd))
+                WindowRecovery.RestoreTaskbarPreview(hwnd);
+        }
+        _previewProtectedWindows.Clear();
     }
 
     private string ComputeActiveHardBlockSignature()
@@ -1095,27 +1245,12 @@ public class WebGuardService : IDisposable
         return matches;
     }
 
-    private bool IsRuleTemporarilyUnlocked(string ruleId, long nowTicks)
+    internal async void HandleDirectInterceptOnUi(IntPtr browserHwnd, WebGuardRule rule, string browserName,
+        string displayTarget, string? selectedTab)
     {
-        lock (_stateLock)
-        {
-            if (_unlockedRules.TryGetValue(ruleId, out var state))
-            {
-                if (nowTicks < state.UntilTicks)
-                    return true;
-                _unlockedRules.Remove(ruleId);
-            }
-            return false;
-        }
-    }
-
-    private async void HandleDirectInterceptOnUi(IntPtr browserHwnd, WebGuardRule rule, string browserName, string displayTarget)
-    {
-        if (_disposed || !Win32.IsWindow(browserHwnd) || _curtainTransitionInFlight)
-            return;
-
-        long nowTicks = Environment.TickCount64;
-        if (_redirectCooldownUntilTicks.TryGetValue(browserHwnd, out long until) && nowTicks < until)
+        if (_disposed || !Win32.IsWindow(browserHwnd) || _curtainTransitionInFlight ||
+            _manualRetryWindow == browserHwnd || !_configService.Config.WebRules.Contains(rule) ||
+            Win32.GetForegroundWindow() != browserHwnd && _overlayTargetHwnd != browserHwnd)
             return;
 
         if (rule.InterceptAction == WebInterceptAction.KeepOverlay)
@@ -1127,23 +1262,102 @@ public class WebGuardService : IDisposable
         }
 
         // Cover browser with topmost privacy curtain while executing close/redirect so zero frames flash
-        await ExecuteZeroFlashInterceptBehindCurtainAsync(browserHwnd, rule, browserName, displayTarget);
+        await ExecuteZeroFlashInterceptBehindCurtainAsync(browserHwnd, rule, browserName, displayTarget,
+            interceptedPage: (displayTarget, selectedTab));
     }
 
-    private async void HandleMatchedWebPageOnUi(IntPtr browserHwnd, WebGuardRule rule, string browserName, string displayTarget)
+    private async void RecoverCoveredPageOnUi(IntPtr hwnd)
     {
-        if (_disposed || !Win32.IsWindow(browserHwnd) || _curtainTransitionInFlight)
+        if (_disposed || _overlayTargetHwnd != hwnd || _overlayActiveRule == null ||
+            _promptInFlight || _curtainTransitionInFlight) return;
+
+        var rule = _overlayActiveRule;
+        int epoch = _authorizationEpoch;
+        Interlocked.Increment(ref _scanGeneration);
+        _reusableWebOverlay?.SetRecoveryMessage("正在检查当前网页…");
+        _curtainTransitionInFlight = true;
+        Reading current;
+        try { current = await Task.Run(() => ReadBrowser(hwnd, "address", waitForCooldown: true)); }
+        finally { _curtainTransitionInFlight = false; }
+        if (_disposed || _overlayTargetHwnd != hwnd || epoch != _authorizationEpoch) return;
+
+        string title = Win32.GetWindowTitle(hwnd);
+        string target = string.IsNullOrWhiteSpace(current.Url) ? CleanBrowserTitle(title) : current.Url;
+        bool confirmedRedirect = _unconfirmedRedirect is { } redirect && redirect.Window == hwnd &&
+            HasReachedRedirectDestination(current.Url, redirect.Destination, current.Focused, redirect.SourceTitle, title);
+        bool isSafeBlankOrNewTab = IsInternalNewTabUrl(current.Url) || IsNewTabTitle(CleanBrowserTitle(title));
+        if (current.Success && !confirmedRedirect && rule.Mode == WebRuleMode.DirectIntercept &&
+            _interceptedTab is { } source && MatchesInterceptedPage(source, target, current.Selected, current.Focused) &&
+            IsRuleActiveBySchedule(_configService.Config, rule, DateTime.Now))
+        {
+            _manualRetryWindow = IntPtr.Zero;
+            HandleDirectInterceptOnUi(hwnd, rule, "浏览器", source.Target, source.SelectedTab);
+            return;
+        }
+        if (!current.Success ||
+            (current.Focused && !confirmedRedirect && !isSafeBlankOrNewTab &&
+             !AreSameCommittedUrl(current.Url, _overlayDisplayTarget)) ||
+            (string.IsNullOrWhiteSpace(current.Url) && !isSafeBlankOrNewTab))
+        {
+            KeepForManualRetry(hwnd, isRedirect: _unconfirmedRedirect != null);
+            return;
+        }
+
+        var nextRule = GuardDecisions.SelectRule(
+            FindAllMatchingRules(GetActiveEvaluationRules(DateTime.Now), current.Url, title),
+            id => IsGranted(hwnd, target, id, Environment.TickCount64, current.Selected));
+        if (nextRule == null)
+        {
+            RevokePage();
+            _lastCommittedPageByHwnd.TryRemove(hwnd, out _);
+            HideWebOverlayOnUi();
+            Win32.ForceForegroundWindow(hwnd);
+            return;
+        }
+
+        _manualRetryWindow = IntPtr.Zero;
+        string browserName = TryGetBrowserProcessName(hwnd, out var processName) ? GetFriendlyBrowserName(processName) : "浏览器";
+        if (nextRule.Mode == WebRuleMode.DirectIntercept)
+        {
+            if (confirmedRedirect && ReferenceEquals(nextRule, rule))
+                KeepForManualRetry(hwnd, isRedirect: true);
+            else
+                HandleDirectInterceptOnUi(hwnd, nextRule, browserName, target, current.Selected);
+        }
+        else
+        {
+            HandleMatchedWebPageOnUi(hwnd, nextRule, browserName, target, current.Selected);
+        }
+    }
+
+    internal async void HandleMatchedWebPageOnUi(IntPtr browserHwnd, WebGuardRule rule, string browserName,
+        string displayTarget, string? selectedTab)
+    {
+        if (rule.Mode == WebRuleMode.DirectIntercept)
+        {
+            HandleDirectInterceptOnUi(browserHwnd, rule, browserName, displayTarget, selectedTab);
+            return;
+        }
+
+        if (_disposed || !Win32.IsWindow(browserHwnd) || _curtainTransitionInFlight ||
+            _manualRetryWindow == browserHwnd || !_configService.Config.WebRules.Contains(rule) ||
+            Win32.GetForegroundWindow() != browserHwnd && _overlayTargetHwnd != browserHwnd)
             return;
 
-        ShowReusableWebOverlayOnUi(browserHwnd, rule, displayTarget);
-
-        if (_promptInFlight)
+        if (_promptInFlight || rule.IsTemporarilyAllowed ||
+            IsGranted(browserHwnd, displayTarget, rule.Id, Environment.TickCount64, selectedTab)) return;
+        if (_appGuardService.PromptBusy)
+        {
+            ShowReusableWebOverlayOnUi(browserHwnd, rule, displayTarget);
+            _appGuardService.RaiseActivePrompt();
             return;
+        }
 
         _promptInFlight = true;
-        _reusableWebOverlay?.SetCenterCardVisible(false);
+        Interlocked.Increment(ref _scanGeneration);
         try
         {
+            if (!ShowReusableWebOverlayOnUi(browserHwnd, rule, displayTarget)) return;
             string title = rule.Mode == WebRuleMode.HardBlock
                 ? $"已屏蔽网站：{rule.Name}"
                 : $"网页隐私锁：{rule.Name}";
@@ -1151,65 +1365,92 @@ public class WebGuardService : IDisposable
                 ? $"规则「{rule.Pattern}」已禁止访问；验证身份可临时放行 10 分钟"
                 : $"访问受保护网页「{rule.Pattern}」需要验证身份";
 
-            bool ok = await _appGuardService.PromptReusableUnlockAsync(title, subtitle, browserHwnd);
+            int epoch = _authorizationEpoch;
+            bool ok = await _appGuardService.PromptReusableUnlockAsync(title, subtitle, browserHwnd, _reusableWebOverlay);
 
-            if (ok)
+            if (_disposed || epoch != _authorizationEpoch || !_configService.Config.WebRules.Contains(rule))
             {
-                if (rule.Mode == WebRuleMode.HardBlock)
+                if (!_disposed && _overlayTargetHwnd == browserHwnd) KeepForManualRetry(browserHwnd);
+                return;
+            }
+            if (!TryVisibleBounds(browserHwnd, out _) || _overlayTargetHwnd != browserHwnd)
+            {
+                MaintainCover();
+                return;
+            }
+            if (!ok)
+            {
+                if (rule.Mode != WebRuleMode.HardBlock && rule.InterceptAction == WebInterceptAction.KeepOverlay)
                 {
-                    rule.TempAllowUntilUtcTicks = DateTime.UtcNow.AddMinutes(10).Ticks;
-                    _configService.Save();
-                    SyncHardBlockPoliciesAsync();
-                    RulesStateChanged?.Invoke();
-                    _auditLogService.Record(AuditLevel.Warn, "网页屏蔽", $"已通过身份验证临时放行屏蔽网站「{rule.Name}」({rule.Pattern}) 10 分钟");
+                    _manualRetryWindow = browserHwnd;
+                    _reusableWebOverlay?.SetCenterCardVisible(true);
+                    _auditLogService.Record(AuditLevel.Warn, "网页拦截", $"取消解锁「{rule.Name}」，保持遮罩");
                 }
                 else
-                {
-                    long nowTicks = Environment.TickCount64;
-                    int durationSec = Math.Max(30, rule.UnlockDurationSeconds);
-                    lock (_stateLock)
-                    {
-                        _unlockedRules[rule.Id] = (nowTicks, nowTicks + durationSec * 1000L);
-                        _lastMatchedUnlockedRuleIds.Add(rule.Id);
-                    }
-                    _auditLogService.Record(AuditLevel.Info, "网页隐私锁", $"已验证解锁受保护网页「{rule.Name}」({browserName}: {Truncate(displayTarget, 80)})");
-                }
+                    await ExecuteZeroFlashInterceptBehindCurtainAsync(browserHwnd, rule, browserName, displayTarget,
+                        interceptedPage: (displayTarget, selectedTab));
+                return;
+            }
 
-                HideWebOverlayOnUi();
-                Win32.ForceForegroundWindow(browserHwnd);
-                Log($"已放行网页：{rule.Name}");
+            // A navigation/redirect may finish while the user is typing. Do not authorize
+            // or close a new page on the strength of an earlier prompt.
+            var current = await Task.Run(() => ReadBrowser(browserHwnd, "address"));
+            if (_disposed || epoch != _authorizationEpoch || _overlayTargetHwnd != browserHwnd) return;
+            var currentTarget = string.IsNullOrWhiteSpace(current.Url)
+                ? CleanBrowserTitle(Win32.GetWindowTitle(browserHwnd)) : current.Url;
+            if (!current.Success)
+            {
+                KeepForManualRetry(browserHwnd);
+                return;
+            }
+            var samePageRules = FindAllMatchingRules(GetActiveEvaluationRules(DateTime.Now),
+                current.Url, Win32.GetWindowTitle(browserHwnd));
+            if (current.Focused && currentTarget != displayTarget || current.Selected != selectedTab || !samePageRules.Contains(rule) ||
+                (selectedTab == null && currentTarget != displayTarget))
+            {
+                Interlocked.Exchange(ref _pendingBrowserScan, browserHwnd.ToInt64());
+                return;
+            }
+            if (rule.Mode == WebRuleMode.HardBlock)
+            {
+                rule.TempAllowUntilUtcTicks = DateTime.UtcNow.AddMinutes(10).Ticks;
+                _configService.Save();
+                SyncHardBlockPoliciesAsync();
+                RulesStateChanged?.Invoke();
+                _auditLogService.Record(AuditLevel.Warn, "网页屏蔽", $"已通过身份验证临时放行屏蔽网站「{rule.Name}」({rule.Pattern}) 10 分钟");
             }
             else
             {
-                if (rule.Mode == WebRuleMode.HardBlock)
-                {
-                    var closeRule = new WebGuardRule
-                    {
-                        Id = rule.Id,
-                        Name = rule.Name,
-                        Pattern = rule.Pattern,
-                        Mode = rule.Mode,
-                        InterceptAction = WebInterceptAction.CloseTab
-                    };
-                    await ExecuteZeroFlashInterceptBehindCurtainAsync(browserHwnd, closeRule, browserName, displayTarget);
-                }
-                else if (rule.InterceptAction == WebInterceptAction.KeepOverlay)
-                {
-                    _reusableWebOverlay?.SetCenterCardVisible(true);
-                    _auditLogService.Record(AuditLevel.Warn, "网页拦截", $"取消解锁「{rule.Name}」({browserName}: {Truncate(displayTarget, 80)})，保持遮罩");
-                    Log($"已保持网页遮罩：{rule.Name}");
-                }
-                else
-                {
-                    // Keep dark curtain solidly above browser during Ctrl+W / redirect AND while checking the next tab!
-                    await ExecuteZeroFlashInterceptBehindCurtainAsync(browserHwnd, rule, browserName, displayTarget);
-                }
+                long nowTicks = Environment.TickCount64;
+                lock (_stateLock)
+                    _pageGrant = GuardDecisions.GrantPage(browserHwnd, currentTarget, rule, samePageRules, nowTicks, selectedTab);
+                _auditLogService.Record(AuditLevel.Info, "网页隐私锁", $"已验证解锁受保护网页「{rule.Name}」({browserName}: {Truncate(displayTarget, 80)})");
+            }
+
+            // Re-evaluate overlapping rules before releasing the curtain.
+            var remainingRules = GetActiveEvaluationRules(DateTime.Now);
+            var remaining = FindAllMatchingRules(remainingRules, current.Url, Win32.GetWindowTitle(browserHwnd));
+            if (GuardDecisions.SelectRule(remaining, id => IsGranted(browserHwnd, currentTarget, id,
+                Environment.TickCount64, selectedTab)) == null)
+                HideWebOverlayOnUi();
+            else
+                Interlocked.Exchange(ref _pendingBrowserScan, browserHwnd.ToInt64());
+            if (_overlayTargetHwnd == IntPtr.Zero) Win32.ForceForegroundWindow(browserHwnd);
+            Log($"已放行网页：{rule.Name}");
+        }
+        catch (Exception error)
+        {
+            Diagnostics.ReportCritical("网页解锁界面异常", error);
+            if (!_disposed && _overlayTargetHwnd == browserHwnd)
+            {
+                if (_reusableWebOverlay != null) _appGuardService.DismissWebPrompt(_reusableWebOverlay);
+                KeepForManualRetry(browserHwnd);
             }
         }
         finally
         {
             _promptInFlight = false;
-            _wakeEvent.Set();
+            if (!_disposed) _wakeEvent.Set();
         }
     }
 
@@ -1221,228 +1462,572 @@ public class WebGuardService : IDisposable
     /// 4. 若下一个标签页也受保护：全程不撤幕布，直接无缝交由 MonitorLoop 弹出下一次解锁（0 帧暴露下一个敏感页）！
     ///    若下一个标签页安全：此时才平滑撤下幕布。
     /// </summary>
-    private async Task ExecuteZeroFlashInterceptBehindCurtainAsync(
+    internal async Task ExecuteZeroFlashInterceptBehindCurtainAsync(
         IntPtr browserHwnd,
         WebGuardRule rule,
         string browserName,
-        string displayTarget)
+        string displayTarget,
+        int initialRedirectWaitMs = 3000,
+        (string Target, string? SelectedTab)? interceptedPage = null,
+        bool closeAfterRedirectFailure = false)
     {
         _curtainTransitionInFlight = true;
+        Interlocked.Increment(ref _scanGeneration);
+        bool isRedirect = !closeAfterRedirectFailure && rule.Mode != WebRuleMode.HardBlock &&
+            rule.InterceptAction == WebInterceptAction.RedirectToUrl;
         try
         {
             HideAllTabMasksOnUi();
 
             // Keep curtain locked solidly on top of browser while sending keyboard commands underneath
-            ShowReusableWebOverlayOnUi(browserHwnd, rule, displayTarget, keepCurtainTopMost: true);
+            if (!ShowReusableWebOverlayOnUi(browserHwnd, rule, displayTarget, keepCurtainTopMost: true)) return;
+            _interceptedTab = interceptedPage;
             _reusableWebOverlay?.SetCenterCardVisible(false);
 
             // Re-enable browser input FIRST, then transfer real foreground focus ON THE UI THREAD!
-            RestoreBrowserInput(browserHwnd);
-            string beforeTitle = Win32.GetWindowTitle(browserHwnd);
-            bool isRedirect = rule.InterceptAction == WebInterceptAction.RedirectToUrl;
+            if (!RestoreBrowserInput(browserHwnd))
+            {
+                KeepForManualRetry(browserHwnd, isRedirect);
+                return;
+            }
+            int epoch = _authorizationEpoch;
 
             // Ensure browser genuinely owns foreground on UI thread before dispatching Ctrl+W / Ctrl+L
-            await EnsureBrowserForegroundOnUiAsync(browserHwnd);
+            if (!await EnsureBrowserForegroundOnUiAsync(browserHwnd) || epoch != _authorizationEpoch || _disposed)
+            {
+                KeepForManualRetry(browserHwnd, isRedirect);
+                return;
+            }
+
+            bool TargetAlive() => !_disposed && epoch == _authorizationEpoch &&
+                _overlayTargetHwnd == browserHwnd && Win32.IsWindow(browserHwnd) &&
+                Win32.IsWindowVisible(browserHwnd) && !Win32.IsIconic(browserHwnd) &&
+                Win32.IsWindowEnabled(browserHwnd);
+
+            bool CurrentTarget() => TargetAlive() && Win32.GetForegroundWindow() == browserHwnd;
+
+            if (interceptedPage is { } source)
+            {
+                // The address can change as an intercepted navigation commits (e.g. 302 adding www. or query params).
+                // Prefer the selected tab's identity when available, fall back to same-rule matching when no tab ID exists,
+                // and wait through any brief sidecar restart cooldown.
+                bool confirmed = false;
+                for (int attempt = 0; attempt < 4 && TargetAlive(); attempt++)
+                {
+                    var current = await Task.Run(() => ReadBrowser(browserHwnd, "address", waitForCooldown: true));
+                    if (!TargetAlive()) break;
+                    string title = Win32.GetWindowTitle(browserHwnd);
+                    string target = string.IsNullOrWhiteSpace(current.Url) ? CleanBrowserTitle(title) : current.Url;
+                    bool sameTabOrSameRule = MatchesInterceptedPage(source, target, current.Selected, current.Focused) ||
+                        (!closeAfterRedirectFailure &&
+                         (source.SelectedTab == null || current.Selected == null) &&
+                         FindAllMatchingRules(new List<WebGuardRule> { rule }, current.Url, title).Count > 0);
+                    if (current.Success && (!closeAfterRedirectFailure || source.SelectedTab == current.Selected) &&
+                        sameTabOrSameRule)
+                    {
+                        confirmed = true;
+                        break;
+                    }
+                    if (source.SelectedTab != null && current.Selected != null && source.SelectedTab != current.Selected)
+                        break;
+                    await Task.Delay(80);
+                }
+                if (_disposed || epoch != _authorizationEpoch || _overlayTargetHwnd != browserHwnd) return;
+                if (!confirmed || !IsRuleActiveBySchedule(_configService.Config, rule, DateTime.Now) ||
+                    !_configService.Config.WebRules.Contains(rule))
+                {
+                    KeepForManualRetry(browserHwnd, isRedirect);
+                    return;
+                }
+            }
+
+            if (!await WaitForNavigationKeysReleasedAsync(TargetAlive))
+            {
+                KeepForManualRetry(browserHwnd, isRedirect);
+                return;
+            }
+
+            // Re-confirm foreground right before emitting keyboard commands (immune to brief focus jitter during UIA reads)
+            if (!CurrentTarget() && !await EnsureBrowserForegroundOnUiAsync(browserHwnd))
+            {
+                KeepForManualRetry(browserHwnd, isRedirect);
+                return;
+            }
 
             if (isRedirect)
             {
                 string safeTarget = DoesRedirectConflictWithPattern(rule.RedirectUrl, rule.Pattern)
                     ? "about:blank"
                     : Win32.NormalizeRedirectUrl(rule.RedirectUrl);
+                string beforeRedirectTitle = Win32.GetWindowTitle(browserHwnd);
+                if (_unconfirmedRedirect is { } previous && previous.Window == browserHwnd &&
+                    previous.Destination == safeTarget && IsBlankPageTitle(CleanBrowserTitle(beforeRedirectTitle)))
+                    beforeRedirectTitle = previous.SourceTitle;
+                var redirect = new PendingRedirect(browserHwnd, safeTarget, beforeRedirectTitle);
+                _unconfirmedRedirect = redirect;
 
-                await Task.Run(() => Win32.TypeUrlAndEnter(safeTarget));
-                _auditLogService.Record(AuditLevel.Warn, "网页重定向",
-                    $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并重定向至 {safeTarget}");
-                Log($"已将受限网页重定向至：{safeTarget}");
-
-                await Task.Delay(380);
-                _redirectCooldownUntilTicks[browserHwnd] = Environment.TickCount64 + 350;
-                HideWebOverlayOnUi();
-                return;
-            }
-
-            // CloseTab: focus browser on UI thread and send Ctrl+W once (retry only if focus wasn't acquired)
-            bool gotFocus = await EnsureBrowserForegroundOnUiAsync(browserHwnd);
-            Win32.SendCtrlWOnly();
-
-            bool tabClosedOrChanged = false;
-            long waitDeadline = Environment.TickCount64 + 260;
-            while (Environment.TickCount64 < waitDeadline)
-            {
-                await Task.Delay(45);
-                if (!Win32.IsWindow(browserHwnd) || !Win32.IsWindowVisible(browserHwnd) || Win32.IsIconic(browserHwnd))
+                if (!await RedirectThroughAddressBarAsync(browserHwnd, safeTarget, interceptedPage?.SelectedTab, TargetAlive, CurrentTarget))
                 {
-                    tabClosedOrChanged = true;
-                    break;
-                }
-                string curTitle = Win32.GetWindowTitle(browserHwnd);
-                if (!string.Equals(curTitle, beforeTitle, StringComparison.Ordinal))
-                {
-                    tabClosedOrChanged = true;
-                    break;
-                }
-            }
-
-            // If focus wasn't confirmed AND title didn't change, retry focus + Ctrl+W once
-            if (!tabClosedOrChanged && !gotFocus && Win32.IsWindow(browserHwnd))
-            {
-                await EnsureBrowserForegroundOnUiAsync(browserHwnd);
-                Win32.SendCtrlWOnly();
-                await Task.Delay(220);
-                if (!Win32.IsWindow(browserHwnd) || !Win32.IsWindowVisible(browserHwnd) || Win32.IsIconic(browserHwnd) ||
-                    !string.Equals(Win32.GetWindowTitle(browserHwnd), beforeTitle, StringComparison.Ordinal))
-                {
-                    tabClosedOrChanged = true;
-                }
-            }
-
-            _auditLogService.Record(AuditLevel.Warn, "网页拦截",
-                $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并关闭该标签页");
-            Log($"已关闭受限标签页：{rule.Name}");
-
-            // If browser exited (was the last tab) or hid, lift curtain immediately
-            if (!Win32.IsWindow(browserHwnd) || !Win32.IsWindowVisible(browserHwnd) || Win32.IsIconic(browserHwnd))
-            {
-                _cancelStreakByHwnd.TryRemove(browserHwnd, out _);
-                HideWebOverlayOnUi();
-                return;
-            }
-
-            if (tabClosedOrChanged)
-            {
-                _cancelStreakByHwnd.TryRemove(browserHwnd, out _);
-            }
-            else
-            {
-                // Track repeated unchanged title cancels: distinguishes identical sibling tabs from stubborn beforeunload tabs
-                var prev = _cancelStreakByHwnd.GetOrAdd(browserHwnd, (beforeTitle, 0));
-                int nextStreak = string.Equals(prev.Title, beforeTitle, StringComparison.Ordinal) ? prev.Streak + 1 : 1;
-                _cancelStreakByHwnd[browserHwnd] = (beforeTitle, nextStreak);
-
-                if (nextStreak >= 2)
-                {
-                    _cancelStreakByHwnd.TryRemove(browserHwnd, out _);
-                    Win32.ShowWindowAsync(browserHwnd, Win32.SW_MINIMIZE);
-                    await Task.Delay(80);
-                    HideWebOverlayOnUi();
-                    Log("标签页暂无法关闭（可能含离开提示或为最后一个不可关标签），已自动最小化浏览器窗口");
+                    Diagnostics.Report("网页重定向输入未完成");
+                    KeepForManualRetry(browserHwnd, isRedirect: true);
                     return;
                 }
+
+                // Keep the curtain until the browser reports the committed destination.
+                long redirectDeadline = Environment.TickCount64 + initialRedirectWaitMs;
+                while (Environment.TickCount64 < redirectDeadline)
+                {
+                    await Task.Delay(100);
+                    if (_disposed || epoch != _authorizationEpoch || _overlayTargetHwnd != browserHwnd) return;
+                    var destination = await Task.Run(() => ReadBrowser(browserHwnd, "destination", waitForCooldown: true));
+                    if (_disposed || epoch != _authorizationEpoch || _overlayTargetHwnd != browserHwnd) return;
+                    if (CompleteRedirectIfConfirmed(redirect, destination, rule, browserName, displayTarget))
+                        return;
+                }
+                Diagnostics.Report("网页重定向目标未确认");
+                KeepForManualRetry(browserHwnd, isRedirect: true);
+                _ = RecheckDelayedRedirectAsync(redirect, epoch, rule, browserName, displayTarget);
+                return;
             }
 
-            // Brief settle for newly focused tab's address bar to update behind curtain
-            await Task.Delay(60);
+            // A single cancel must never close the following tab, even when siblings have identical titles.
+            // Retry reading initial tab state if the sidecar transiently failed instead of blindly sending Ctrl+W.
+            (int Count, string? Selected, string Title) before = (-1, null, string.Empty);
+            for (int attempt = 0; attempt < 3 && TargetAlive(); attempt++)
+            {
+                before = await ReadTabStateAsync(browserHwnd);
+                if (before.Count > 0) break;
+                await Task.Delay(80);
+            }
 
+            if (!TargetAlive() || before.Count <= 0 ||
+                (interceptedPage?.SelectedTab is { } expected && before.Selected != null && before.Selected != expected))
+            {
+                KeepForManualRetry(browserHwnd);
+                return;
+            }
+
+            if (!CurrentTarget() && !await EnsureBrowserForegroundOnUiAsync(browserHwnd))
+            {
+                KeepForManualRetry(browserHwnd);
+                return;
+            }
+
+            if (!Win32.SendCtrlWOnly())
+            {
+                KeepForManualRetry(browserHwnd);
+                return;
+            }
+
+            long deadline = Environment.TickCount64 + 2200;
+            bool changed = false;
+            do
+            {
+                await Task.Delay(75);
+                if (_disposed || epoch != _authorizationEpoch) return;
+                if (!Win32.IsWindow(browserHwnd) || !Win32.IsWindowVisible(browserHwnd) || Win32.IsIconic(browserHwnd))
+                {
+                    HideWebOverlayOnUi();
+                    return;
+                }
+                var after = await ReadTabStateAsync(browserHwnd);
+                changed = GuardDecisions.TabClosed(before, after);
+                if (!changed && after.Count >= 0 && after.Count < before.Count)
+                {
+                    // Guard against Chromium reusing a positional RuntimeId when shifting tabs left:
+                    // if tab count strictly decreased AND the active page left the original URL/title, confirm closed.
+                    var addr = await Task.Run(() => ReadBrowser(browserHwnd, "address", waitForCooldown: true));
+                    string curTitle = Win32.GetWindowTitle(browserHwnd);
+                    if (addr.Success &&
+                        (!AreSameCommittedUrl(addr.Url, displayTarget) ||
+                         !string.Equals(CleanBrowserTitle(curTitle), CleanBrowserTitle(before.Title), StringComparison.OrdinalIgnoreCase)))
+                    {
+                        changed = true;
+                    }
+                }
+            } while (!changed && Environment.TickCount64 < deadline);
+
+            if (!changed)
+            {
+                KeepForManualRetry(browserHwnd, closeBlockedHint: true);
+                return;
+            }
+            _auditLogService.Record(AuditLevel.Warn, "网页拦截", $"已发送关闭请求并检测到标签变化（{browserName}）");
+            RevokePage();
+            _lastCommittedPageByHwnd.TryRemove(browserHwnd, out _);
+            await Task.Delay(80);
             bool nextTabIsProtected = await CheckIfCurrentTabStillProtectedAsync(browserHwnd, browserName);
+            if (_disposed || epoch != _authorizationEpoch) return;
             if (!nextTabIsProtected)
             {
                 HideWebOverlayOnUi();
+                Win32.ForceForegroundWindow(browserHwnd);
             }
             else
             {
-                if (_disabledBrowserWindows.Add(browserHwnd))
-                {
-                    Win32.EnableWindow(browserHwnd, false);
-                }
+                QueueCoveredScan(browserHwnd);
             }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Report(isRedirect ? "网页重定向失败" : "标签切换失败", ex);
+            KeepForManualRetry(browserHwnd, isRedirect);
         }
         finally
         {
             _curtainTransitionInFlight = false;
-            _wakeEvent.Set();
+            if (!_disposed) _wakeEvent.Set();
         }
     }
 
+    internal static bool MatchesInterceptedPage((string Target, string? SelectedTab) source, string target,
+        string? selectedTab, bool addressFocused)
+    {
+        if (source.SelectedTab != null && selectedTab != null) return source.SelectedTab == selectedTab;
+        return !addressFocused && !string.IsNullOrWhiteSpace(target) &&
+            string.Equals(source.Target, target, StringComparison.Ordinal);
+    }
+
+    private static async Task<bool> WaitForNavigationKeysReleasedAsync(Func<bool> targetAlive)
+    {
+        int[] modifierKeys = [0x10, 0x11, 0x12, 0x5B, 0x5C]; // Shift, Ctrl, Alt, Windows keys
+        int[] allKeys = [0x0D, 0x1B, 0x10, 0x11, 0x12, 0x5B, 0x5C];
+        for (int attempt = 0; attempt < 15 && targetAlive(); attempt++)
+        {
+            if (!allKeys.Any(key => (Win32.GetAsyncKeyState(key) & 0x8000) != 0)) return true;
+            await Task.Delay(30);
+        }
+        // If only Esc/Enter lingered slightly after cancelling, still proceed as long as no modifier key is held.
+        return targetAlive() && !modifierKeys.Any(key => (Win32.GetAsyncKeyState(key) & 0x8000) != 0);
+    }
+
+    private static async Task<bool> RedirectThroughAddressBarAsync(IntPtr browser, string target,
+        string? sourceTab, Func<bool> targetAlive, Func<bool> currentTarget)
+    {
+        if (!targetAlive()) return false;
+        if (!currentTarget() && !Win32.ForceForegroundWindow(browser)) return false;
+        if (!Win32.SendCtrlLOnly()) return false;
+
+        for (int attempt = 0; attempt < 8 && targetAlive(); attempt++)
+        {
+            await Task.Delay(60);
+            if (attempt == 4)
+            {
+                if (!currentTarget()) Win32.ForceForegroundWindow(browser);
+                Win32.SendCtrlLOnly();
+                await Task.Delay(60);
+            }
+            var state = await Task.Run(() => ReadBrowser(browser, sourceTab == null ? "destination" : "address", waitForCooldown: true));
+            if (!targetAlive()) return false;
+            if (sourceTab != null && state.Selected != null && sourceTab != state.Selected) return false;
+            if (state.Success && state.Focused)
+            {
+                if (!currentTarget()) Win32.ForceForegroundWindow(browser);
+                return Win32.SendUrlTextAndEnter(target, browser);
+            }
+        }
+        return false;
+    }
+
+    private async Task RecheckDelayedRedirectAsync(PendingRedirect redirect, int epoch, WebGuardRule rule,
+        string browserName, string displayTarget)
+    {
+        bool StillCovered() => !_disposed && !_curtainTransitionInFlight && !_promptInFlight &&
+            _authorizationEpoch == epoch && ReferenceEquals(_unconfirmedRedirect, redirect) &&
+            _overlayTargetHwnd == redirect.Window && _manualRetryWindow == redirect.Window;
+
+        // A delayed commit can arrive after the initial deadline. Confirm it without sending
+        // another keyboard shortcut or enabling input while the destination is unknown.
+        long deadline = Environment.TickCount64 + 12000;
+        try
+        {
+            while (Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(500);
+                if (!StillCovered()) return;
+                var reading = await Task.Run(() => ReadBrowser(redirect.Window, "destination", waitForCooldown: true));
+                if (!StillCovered() || CompleteRedirectIfConfirmed(redirect, reading, rule, browserName, displayTarget))
+                    return;
+            }
+        }
+        catch (Exception ex) { Diagnostics.Report("网页重定向延迟确认失败", ex); }
+    }
+
+    private bool CompleteRedirectIfConfirmed(PendingRedirect redirect, Reading reading, WebGuardRule rule,
+        string browserName, string displayTarget)
+    {
+        string title = Win32.GetWindowTitle(redirect.Window);
+        if (!reading.Success || !HasReachedRedirectDestination(reading.Url, redirect.Destination, reading.Focused,
+            redirect.SourceTitle, title)) return false;
+
+        var matched = GuardDecisions.SelectRule(
+            FindAllMatchingRules(GetActiveEvaluationRules(DateTime.Now), reading.Url, title), _ => false);
+        if (matched != null)
+        {
+            if (ReferenceEquals(matched, rule))
+                KeepForManualRetry(redirect.Window, isRedirect: true);
+            else
+            {
+                _manualRetryWindow = IntPtr.Zero;
+                QueueCoveredScan(redirect.Window);
+                _wakeEvent.Set();
+            }
+            return true;
+        }
+
+        RevokePage();
+        _lastCommittedPageByHwnd.TryRemove(redirect.Window, out _);
+        HideAllTabMasksOnUi();
+        HideWebOverlayOnUi();
+        Win32.ForceForegroundWindow(redirect.Window);
+        _auditLogService.Record(AuditLevel.Warn, "网页重定向",
+            $"已拦截「{rule.Name}」({browserName}: {Truncate(displayTarget, 70)}) 并重定向至 {redirect.Destination}");
+        return true;
+    }
+
+    private static bool IsBlankPageTitle(string cleanTitle) =>
+        string.Equals(cleanTitle, "about:blank", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(cleanTitle, "空白页", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(cleanTitle, "无标题", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(cleanTitle, "Untitled", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool HasReachedRedirectDestination(string actual, string expected, bool addressFocused,
+        string beforeTitle, string currentTitle)
+    {
+        if (!IsExpectedDestination(actual, expected)) return false;
+        if (!addressFocused) return true;
+
+        // Chrome/Edge/Firefox can leave the omnibox focused after navigating to about:blank.
+        // Typing that same address alone does not change the browser window title.
+        const string blankPage = "about:blank";
+        string previousPageTitle = CleanBrowserTitle(beforeTitle);
+        string currentCleanTitle = CleanBrowserTitle(currentTitle);
+        return string.Equals(expected, blankPage, StringComparison.OrdinalIgnoreCase) &&
+            previousPageTitle.Length > 0 &&
+            !IsBlankPageTitle(previousPageTitle) &&
+            IsBlankPageTitle(currentCleanTitle);
+    }
+
+    internal static bool IsExpectedDestination(string actual, string expected)
+    {
+        if (string.IsNullOrWhiteSpace(actual) ||
+            !Uri.TryCreate(expected, UriKind.Absolute, out var expectedUri)) return false;
+
+        actual = actual.Trim();
+        int schemeEnd = actual.IndexOf("://", StringComparison.Ordinal);
+        bool hasScheme = schemeEnd > 0 && Uri.CheckSchemeName(actual[..schemeEnd]);
+        bool browserOmittedScheme = (expectedUri.Scheme is "http" or "https") && !hasScheme &&
+            !actual.StartsWith("about:", StringComparison.OrdinalIgnoreCase);
+        string reportedUrl = browserOmittedScheme ? expectedUri.Scheme + "://" + actual : actual;
+        if (!Uri.TryCreate(reportedUrl, UriKind.Absolute, out var actualUri)) return false;
+
+        // Browsers can upgrade HTTP to HTTPS, but never allow HTTPS -> HTTP downgrade.
+        if (expectedUri.Scheme == "http" && actualUri.Scheme == "https")
+        {
+            expectedUri = new UriBuilder(expectedUri)
+            {
+                Scheme = "https",
+                Port = expectedUri.IsDefaultPort ? -1 : expectedUri.Port
+            }.Uri;
+        }
+
+        if (Uri.Compare(actualUri, expectedUri, UriComponents.AbsoluteUri,
+            UriFormat.SafeUnescaped, StringComparison.Ordinal) == 0)
+            return true;
+
+        // Allow realistic server-side redirects for HTTP/HTTPS destinations (e.g. baidu.com -> www.baidu.com/,
+        // bing.com -> cn.bing.com/?mkt=zh-CN, example.org -> example.org/home) while strictly enforcing
+        // scheme, port, host family, and any explicit path prefix configured by the user.
+        if (expectedUri.Scheme is not ("http" or "https") ||
+            !string.Equals(actualUri.Scheme, expectedUri.Scheme, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (actualUri.Port != expectedUri.Port)
+            return false;
+
+        string expHost = expectedUri.Host.ToLowerInvariant();
+        string actHost = actualUri.Host.ToLowerInvariant();
+        string expCore = expHost.StartsWith("www.", StringComparison.Ordinal) ? expHost[4..] : expHost;
+        string actCore = actHost.StartsWith("www.", StringComparison.Ordinal) ? actHost[4..] : actHost;
+
+        bool isRootDestination = (expectedUri.AbsolutePath == "/" || string.IsNullOrEmpty(expectedUri.AbsolutePath)) &&
+            string.IsNullOrEmpty(expectedUri.Query);
+
+        bool hostAllowed = actHost == expHost || actCore == expCore ||
+            (isRootDestination && expCore.Contains('.') && actCore.EndsWith("." + expCore, StringComparison.Ordinal));
+        if (!hostAllowed)
+            return false;
+
+        if (isRootDestination)
+            return true;
+
+        string expPath = expectedUri.AbsolutePath.TrimEnd('/');
+        string actPath = actualUri.AbsolutePath.TrimEnd('/');
+        bool pathAllowed = string.Equals(actPath, expPath, StringComparison.OrdinalIgnoreCase) ||
+            actPath.StartsWith(expPath + "/", StringComparison.OrdinalIgnoreCase);
+        if (!pathAllowed)
+            return false;
+
+        if (!string.IsNullOrEmpty(expectedUri.Query) &&
+            !string.Equals(actualUri.Query, expectedUri.Query, StringComparison.Ordinal))
+            return false;
+
+        return true;
+    }
+
+    private void QueueCoveredScan(IntPtr hwnd)
+    {
+        if (!TryBlockBrowserInput(hwnd))
+        {
+            MinimizeUncovered(hwnd);
+            HideWebOverlayOnUi();
+            return;
+        }
+        Interlocked.Exchange(ref _pendingBrowserScan, hwnd.ToInt64());
+    }
+
+    private void KeepForManualRetry(IntPtr hwnd, bool isRedirect = false, bool closeBlockedHint = false)
+    {
+        if (_disposed || _overlayTargetHwnd != hwnd) return;
+        Volatile.Write(ref _manualRetryWindow, hwnd);
+        if (!TryVisibleBounds(hwnd, out var rect) || _reusableWebOverlay?.SyncPosition(rect) != true ||
+            !TryBlockBrowserInput(hwnd))
+        {
+            MinimizeUncovered(hwnd);
+            HideWebOverlayOnUi();
+            return;
+        }
+        _reusableWebOverlay?.SetCenterCardVisible(true);
+        _reusableWebOverlay?.SetUnlockActionLabel(_overlayActiveRule?.Mode == WebRuleMode.DirectIntercept
+            ? "重新检查网页" : "验证并解锁");
+        _reusableWebOverlay?.SetCloseTabVisible(_interceptedTab is { SelectedTab: not null });
+        _reusableWebOverlay?.SetRecoveryMessage(isRedirect
+            ? "尚未确认重定向完成，可重试、关闭此标签或最小化。"
+            : closeBlockedHint
+                ? "标签页未能自动关闭（可能有离开确认弹窗），可点「最小化」或验证后手动处理。"
+                : "尚未确认当前网页，可重试或最小化。");
+        Log(isRedirect
+            ? "未确认网页已到达重定向目标，已保留遮罩。可重新检查或最小化浏览器。"
+            : closeBlockedHint
+                ? "关闭标签未生效（可能存在离开确认弹窗），已保留遮罩。可最小化或验证后处理。"
+                : "未确认网页状态，已保留遮罩。可重新检查或最小化浏览器。");
+    }
+
+    private static Task<(int Count, string? Selected, string Title)> ReadTabStateAsync(IntPtr hwnd) =>
+        Task.Run(() =>
+        {
+            var state = ReadBrowser(hwnd, "state", waitForCooldown: true);
+            return (state.Count, state.Selected, Win32.GetWindowTitle(hwnd));
+        });
+
     private async Task<bool> EnsureBrowserForegroundOnUiAsync(IntPtr browserHwnd)
     {
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 5; i++)
         {
             if (Win32.ForceForegroundWindow(browserHwnd))
             {
                 await Task.Delay(35);
-                return true;
+                if (Win32.GetForegroundWindow() == browserHwnd) return true;
             }
-            await Task.Delay(35);
+            await Task.Delay(40);
         }
         return Win32.GetForegroundWindow() == browserHwnd;
     }
 
-    private Task<bool> CheckIfCurrentTabStillProtectedAsync(IntPtr browserHwnd, string browserName)
+    private Task<bool> CheckIfCurrentTabStillProtectedAsync(IntPtr browserHwnd, string browserName) =>
+        Task.Run(() =>
+        {
+            var activeRules = GetActiveEvaluationRules(DateTime.Now)
+                .Where(r => r.Mode != WebRuleMode.MonitorAlertOnly).ToList();
+            if (activeRules.Count == 0) return false;
+            var reading = ReadBrowser(browserHwnd, "address", waitForCooldown: true);
+            string title = Win32.GetWindowTitle(browserHwnd);
+            string cleanTitle = CleanBrowserTitle(title);
+            bool safeNewOrBlank = IsInternalNewTabUrl(reading.Url) || IsNewTabTitle(cleanTitle);
+            if (!reading.Success)
+                return true;
+            if (safeNewOrBlank)
+                return FindAllMatchingRules(activeRules, reading.Url, title).Count > 0;
+            if (string.IsNullOrWhiteSpace(reading.Url))
+            {
+                // Briefly wait once for newly revealed tab to populate URL before assuming protected
+                Thread.Sleep(120);
+                reading = ReadBrowser(browserHwnd, "address", waitForCooldown: true);
+                title = Win32.GetWindowTitle(browserHwnd);
+                cleanTitle = CleanBrowserTitle(title);
+                if (!reading.Success) return true;
+                if (IsInternalNewTabUrl(reading.Url) || IsNewTabTitle(cleanTitle))
+                    return FindAllMatchingRules(activeRules, reading.Url, title).Count > 0;
+                if (string.IsNullOrWhiteSpace(reading.Url))
+                    return FindAllMatchingRules(activeRules, reading.Url, title).Count > 0;
+            }
+            return FindAllMatchingRules(activeRules, reading.Url, title).Count > 0;
+        });
+
+    private static bool TryVisibleBounds(IntPtr hwnd, out Win32.RECT rect)
     {
-        var tcs = new TaskCompletionSource<bool>();
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                long nowTicks = Environment.TickCount64;
-                var activeRules = GetActiveEvaluationRules(DateTime.Now)
-                    .Where(r => r.Mode != WebRuleMode.MonitorAlertOnly)
-                    .ToList();
-
-                if (activeRules.Count == 0)
-                {
-                    tcs.TrySetResult(false);
-                    return;
-                }
-
-                string rawTitle = Win32.GetWindowTitle(browserHwnd);
-                string cleanTitle = CleanBrowserTitle(rawTitle);
-
-                // Quick title / learned-title check
-                var titleHit = FindMatchingRuleForTabTitle(activeRules, cleanTitle);
-                if (titleHit != null && !IsRuleTemporarilyUnlocked(titleHit.Id, nowTicks))
-                {
-                    tcs.TrySetResult(true);
-                    return;
-                }
-
-                // Full UIA URL check on the newly active tab
-                string url = string.Empty;
-                try
-                {
-                    var root = AutomationElement.FromHandle(browserHwnd);
-                    var addr = root != null ? FindAddressBarElement(root, browserName) : null;
-                    if (addr != null &&
-                        addr.TryGetCurrentPattern(ValuePattern.Pattern, out object? vpObj) &&
-                        vpObj is ValuePattern vp)
-                    {
-                        url = vp.Current.Value ?? string.Empty;
-                    }
-                }
-                catch
-                {
-                    // Ignore transient UIA error
-                }
-
-                var hits = FindAllMatchingRules(activeRules, url, rawTitle);
-                bool stillLocked = hits.Any(r => !IsRuleTemporarilyUnlocked(r.Id, nowTicks));
-                tcs.TrySetResult(stillLocked);
-            }
-            catch
-            {
-                tcs.TrySetResult(false);
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "AppPrivacyLock.CurtainCheckSTA"
-        };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        return tcs.Task;
+        rect = default;
+        return Win32.IsWindowVisible(hwnd) && !Win32.IsIconic(hwnd) &&
+            Win32.TryGetAccurateWindowRect(hwnd, out rect) && rect.Width > 0 && rect.Height > 0 &&
+            rect.Left > -30000 && rect.Top > -30000;
     }
 
-    private void ShowReusableWebOverlayOnUi(IntPtr browserHwnd, WebGuardRule rule, string displayTarget, bool keepCurtainTopMost = false)
+    private void MinimizeUncovered(IntPtr hwnd)
     {
-        if (_reusableWebOverlay == null || !Win32.TryGetAccurateWindowRect(browserHwnd, out var rect))
-            return;
+        if (Win32.IsWindowVisible(hwnd) && !Win32.IsIconic(hwnd))
+        {
+            Win32.ShowWindowAsync(hwnd, Win32.SW_MINIMIZE);
+            Log("网页遮罩或浏览器读取不可用，已请求最小化以保护内容");
+        }
+    }
+
+    private void MaintainCover()
+    {
+        var hwnd = _overlayTargetHwnd;
+        if (_disposed || _maintainingCover || hwnd == IntPtr.Zero || _reusableWebOverlay == null) return;
+        _maintainingCover = true;
+        try
+        {
+            Win32.GetWindowThreadProcessId(hwnd, out uint pid);
+            bool sameWindow = pid != 0 && pid == _coveredPid;
+            if (sameWindow && TryVisibleBounds(hwnd, out var rect) &&
+                _reusableWebOverlay.SyncPosition(rect, forceTopMost: _curtainTransitionInFlight)) return;
+            if (sameWindow) MinimizeUncovered(hwnd);
+            else _disabledBrowserWindows.Forget(hwnd);
+            _authorizationEpoch++;
+            Interlocked.Increment(ref _scanGeneration);
+            _appGuardService.DismissWebPrompt(_reusableWebOverlay);
+            HideWebOverlayOnUi();
+        }
+        finally { _maintainingCover = false; }
+    }
+
+    private bool ShowReusableWebOverlayOnUi(IntPtr browserHwnd, WebGuardRule rule, string displayTarget, bool keepCurtainTopMost = false, bool previewOnly = false)
+    {
+        if (_reusableWebOverlay == null || !TryVisibleBounds(browserHwnd, out var rect))
+        {
+            MinimizeUncovered(browserHwnd);
+            return false;
+        }
 
         if (_overlayTargetHwnd != IntPtr.Zero && _overlayTargetHwnd != browserHwnd)
         {
+            if (Win32.IsWindowVisible(_overlayTargetHwnd) && !Win32.IsIconic(_overlayTargetHwnd) &&
+                _disabledBrowserWindows.Contains(_overlayTargetHwnd))
+                Win32.ShowWindow(_overlayTargetHwnd, Win32.SW_MINIMIZE);
             RestoreBrowserInput(_overlayTargetHwnd);
+            RestoreBrowserPreview(_overlayTargetHwnd);
         }
 
-        _overlayTargetHwnd = browserHwnd;
+        if (_overlayTargetHwnd != browserHwnd || !ReferenceEquals(_overlayActiveRule, rule) || (!keepCurtainTopMost && !previewOnly))
+        {
+            Volatile.Write(ref _manualRetryWindow, IntPtr.Zero);
+            _unconfirmedRedirect = null;
+            _interceptedTab = null;
+        }
+        Volatile.Write(ref _overlayTargetHwnd, browserHwnd);
+        ProtectBrowserPreview(browserHwnd);
+        Win32.GetWindowThreadProcessId(browserHwnd, out _coveredPid);
         _overlayActiveRule = rule;
         _overlayDisplayTarget = displayTarget;
 
@@ -1454,71 +2039,61 @@ public class WebGuardService : IDisposable
         };
 
         _reusableWebOverlay.UpdateTarget(browserHwnd, virtualItem);
-        _reusableWebOverlay.SetCenterCardVisible(!_promptInFlight && !_curtainTransitionInFlight);
+        _reusableWebOverlay.SetRecoveryMessage(null);
+        _reusableWebOverlay.SetCloseTabVisible(false);
+        _reusableWebOverlay.SetUnlockActionLabel(rule.Mode == WebRuleMode.DirectIntercept
+            ? "重新检查网页" : "验证并解锁");
+        _reusableWebOverlay.SetCenterCardVisible(!previewOnly && !_promptInFlight && !_curtainTransitionInFlight);
         if (!_reusableWebOverlay.IsVisible)
         {
             _reusableWebOverlay.Show();
         }
 
-        if (!_curtainTransitionInFlight && _disabledBrowserWindows.Add(browserHwnd))
+        if (!_reusableWebOverlay.SyncPosition(rect, forceTopMost: keepCurtainTopMost))
         {
-            Win32.EnableWindow(browserHwnd, false);
+            MinimizeUncovered(browserHwnd);
+            HideWebOverlayOnUi();
+            return false;
         }
-
-        _reusableWebOverlay.SyncPosition(rect, bringAboveTarget: true, forceTopMost: keepCurtainTopMost);
+        if (!previewOnly && !_curtainTransitionInFlight && !TryBlockBrowserInput(browserHwnd))
+        {
+            MinimizeUncovered(browserHwnd);
+            HideWebOverlayOnUi();
+            return false;
+        }
+        _coverTimer.Start();
+        return true;
     }
 
     private void HideWebOverlayOnUi()
     {
-        if (_reusableWebOverlay != null && _reusableWebOverlay.IsVisible)
+        _coverTimer.Stop();
+        try
         {
-            _reusableWebOverlay.Hide();
+            if (_reusableWebOverlay is { IsVisible: true }) _reusableWebOverlay.Hide();
         }
-
-        if (_overlayTargetHwnd != IntPtr.Zero)
+        finally
         {
-            RestoreBrowserInput(_overlayTargetHwnd);
-            _overlayTargetHwnd = IntPtr.Zero;
+            IntPtr prevTarget = Volatile.Read(ref _overlayTargetHwnd);
+            if (prevTarget != IntPtr.Zero)
+            {
+                RestoreBrowserInput(prevTarget);
+                RestoreBrowserPreview(prevTarget);
+            }
+            Volatile.Write(ref _overlayTargetHwnd, IntPtr.Zero);
+            Interlocked.Exchange(ref _pendingBrowserScan, 0);
+            Volatile.Write(ref _manualRetryWindow, IntPtr.Zero);
+            _unconfirmedRedirect = null;
+            _interceptedTab = null;
+            _overlayActiveRule = null;
         }
-        _overlayActiveRule = null;
     }
 
-    private void RestoreBrowserInput(IntPtr browserHwnd)
+    private bool RestoreBrowserInput(IntPtr browserHwnd) => _disabledBrowserWindows.Release(browserHwnd);
+
+    private bool TryBlockBrowserInput(IntPtr hwnd)
     {
-        if (_disabledBrowserWindows.Remove(browserHwnd) && Win32.IsWindow(browserHwnd))
-        {
-            Win32.EnableWindow(browserHwnd, true);
-        }
-    }
-
-    private void SyncExistingOverlayPosition(IntPtr activeBrowserHwnd)
-    {
-        if (_overlayTargetHwnd == IntPtr.Zero)
-            return;
-
-        _dispatcher.BeginInvoke(() =>
-        {
-            if (_overlayTargetHwnd == IntPtr.Zero || _reusableWebOverlay == null)
-                return;
-
-            if (!Win32.IsWindow(_overlayTargetHwnd))
-            {
-                HideWebOverlayOnUi();
-                return;
-            }
-
-            if (Win32.IsIconic(_overlayTargetHwnd) || !Win32.IsWindowVisible(_overlayTargetHwnd))
-            {
-                if (_reusableWebOverlay.IsVisible) _reusableWebOverlay.Hide();
-                return;
-            }
-
-            if (Win32.TryGetAccurateWindowRect(_overlayTargetHwnd, out var rect))
-            {
-                if (!_reusableWebOverlay.IsVisible) _reusableWebOverlay.Show();
-                _reusableWebOverlay.SyncPosition(rect, bringAboveTarget: _overlayTargetHwnd == activeBrowserHwnd);
-            }
-        });
+        return _disabledBrowserWindows.Acquire(hwnd);
     }
 
     private static bool IsOwnProcessWindow(IntPtr hwnd)
@@ -1562,76 +2137,31 @@ public class WebGuardService : IDisposable
         return false;
     }
 
-    private (string Url, bool AddressBarHasFocus) TryReadBrowserUrl(IntPtr hwnd, string browserName)
-    {
-        try
-        {
-            if (_addressBarCache.TryGetValue(hwnd, out var cachedElem) && cachedElem != null)
-            {
-                bool hasFocus = cachedElem.Current.HasKeyboardFocus;
-                if (cachedElem.TryGetCurrentPattern(ValuePattern.Pattern, out object? patObj) &&
-                    patObj is ValuePattern vp)
-                {
-                    string val = vp.Current.Value ?? string.Empty;
-                    if (!string.IsNullOrWhiteSpace(val) || hasFocus)
-                        return (val, hasFocus);
-                }
-                _addressBarCache.Remove(hwnd);
-            }
-
-            AutomationElement? root = AutomationElement.FromHandle(hwnd);
-            if (root == null)
-                return (string.Empty, false);
-
-            AutomationElement? addressBar = FindAddressBarElement(root, browserName);
-            if (addressBar != null)
-            {
-                _addressBarCache[hwnd] = addressBar;
-                bool hasFocus = addressBar.Current.HasKeyboardFocus;
-                if (addressBar.TryGetCurrentPattern(ValuePattern.Pattern, out object? patObj) &&
-                    patObj is ValuePattern vp)
-                {
-                    return (vp.Current.Value ?? string.Empty, hasFocus);
-                }
-                return (string.Empty, hasFocus);
-            }
-        }
-        catch
-        {
-            _addressBarCache.Remove(hwnd);
-        }
-
-        return (string.Empty, false);
-    }
-
     private static AutomationElement? FindAddressBarElement(AutomationElement root, string browserName)
     {
-        if (browserName.Contains("firefox", StringComparison.OrdinalIgnoreCase) ||
-            browserName.Contains("waterfox", StringComparison.OrdinalIgnoreCase) ||
-            browserName.Contains("librewolf", StringComparison.OrdinalIgnoreCase))
-        {
-            var ffBar = root.FindFirst(
-                TreeScope.Descendants,
-                new AndCondition(
-                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
-                    new PropertyCondition(AutomationElement.AutomationIdProperty, "urlbar-input")));
-            if (ffBar != null)
-                return ffBar;
-        }
-
-        var edits = root.FindAll(
-            TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+        // Search only browser UI chrome (skipping ControlType.Document web DOM) so large web pages never hang UIA.
+        var edits = FindChromeElementsSkippingDocument(
+            root,
+            e => e.Current.ControlType == ControlType.Edit,
+            maxResults: 12,
+            maxNodesVisited: 450,
+            maxDepth: 10);
 
         AutomationElement? fallbackCandidate = null;
-        for (int i = 0; i < edits.Count; i++)
+        foreach (var elem in edits)
         {
-            AutomationElement elem = edits[i];
             try
             {
                 if (!elem.TryGetCurrentPattern(ValuePattern.Pattern, out object? patObj) ||
                     patObj is not ValuePattern vp)
                     continue;
+
+                string autoId = elem.Current.AutomationId ?? string.Empty;
+                if (autoId.Equals("view_1012", StringComparison.OrdinalIgnoreCase) ||
+                    autoId.Equals("urlbar-input", StringComparison.OrdinalIgnoreCase))
+                {
+                    return elem;
+                }
 
                 string name = elem.Current.Name ?? string.Empty;
                 string accessKey = elem.Current.AccessKey ?? string.Empty;
@@ -1660,7 +2190,22 @@ public class WebGuardService : IDisposable
             }
         }
 
-        return fallbackCandidate;
+        if (fallbackCandidate != null)
+            return fallbackCandidate;
+
+        // Last-resort fallback for uncommon browsers with deeper chrome trees
+        if (browserName.Contains("firefox", StringComparison.OrdinalIgnoreCase) ||
+            browserName.Contains("waterfox", StringComparison.OrdinalIgnoreCase) ||
+            browserName.Contains("librewolf", StringComparison.OrdinalIgnoreCase))
+        {
+            return root.FindFirst(
+                TreeScope.Descendants,
+                new AndCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "urlbar-input")));
+        }
+
+        return null;
     }
 
     private static string GetFriendlyBrowserName(string procName) => procName.ToLowerInvariant() switch
@@ -1701,7 +2246,12 @@ public class WebGuardService : IDisposable
 
     private static bool IsNewTabTitle(string title) =>
         title.Equals("新标签页", StringComparison.OrdinalIgnoreCase) ||
+        title.Equals("新建标签页", StringComparison.OrdinalIgnoreCase) ||
+        title.Equals("空白页", StringComparison.OrdinalIgnoreCase) ||
+        title.Equals("无标题", StringComparison.OrdinalIgnoreCase) ||
+        title.Equals("about:blank", StringComparison.OrdinalIgnoreCase) ||
         title.Equals("New Tab", StringComparison.OrdinalIgnoreCase) ||
+        title.Equals("Untitled", StringComparison.OrdinalIgnoreCase) ||
         title.Equals("起始页", StringComparison.OrdinalIgnoreCase) ||
         title.Equals("Start Page", StringComparison.OrdinalIgnoreCase) ||
         title.Equals("无痕式", StringComparison.OrdinalIgnoreCase) ||
@@ -1811,24 +2361,23 @@ public class WebGuardService : IDisposable
         _cts = null;
         _wakeEvent.Dispose();
 
-        _dispatcher.BeginInvoke(() =>
+        void Cleanup()
         {
-            HideWebOverlayOnUi();
-            _reusableWebOverlay?.ForceCloseReusable();
+            App.RunExitCleanup(
+                ("结束网页验证", () =>
+                {
+                    if (_reusableWebOverlay != null) _appGuardService.DismissWebPrompt(_reusableWebOverlay);
+                }),
+                ("关闭网页遮罩", HideWebOverlayOnUi),
+                ("恢复浏览器输入", _disabledBrowserWindows.ReleaseAll),
+                ("恢复浏览器预览", RestoreBrowserPreviews),
+                ("释放网页遮罩窗口", () => _reusableWebOverlay?.ForceCloseReusable()));
             _reusableWebOverlay = null;
-
-            foreach (var mask in _tabMaskPool)
-            {
-                mask.ForceClose();
-            }
+            foreach (var mask in _tabMaskPool) mask.ForceClose();
             _tabMaskPool.Clear();
-
-            foreach (IntPtr hwnd in _disabledBrowserWindows.ToList())
-            {
-                if (Win32.IsWindow(hwnd))
-                    Win32.EnableWindow(hwnd, true);
-            }
-            _disabledBrowserWindows.Clear();
-        });
+        }
+        if (_dispatcher.CheckAccess()) Cleanup();
+        else _dispatcher.Invoke(Cleanup);
+        UnregisterReaderClient();
     }
 }

@@ -25,9 +25,16 @@ public partial class App : System.Windows.Application
     private WebGuardService? _webGuardService;
     private WatchdogService? _watchdogService;
     private MainWindow? _mainWindow;
+    private bool _ownsSingleInstanceMutex;
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args is [WebGuardService.ReaderArgument])
+        {
+            Environment.Exit(WebGuardService.RunBrowserReader());
+            return;
+        }
+
         // 0. Windows NT Service (SYSTEM / Session 0) mode
         if (e.Args.Length >= 1 &&
             string.Equals(e.Args[0], SystemGuardianService.ServiceArg, StringComparison.OrdinalIgnoreCase))
@@ -157,7 +164,25 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _configService = new ConfigService();
+        _ownsSingleInstanceMutex = true;
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.IsTerminating)
+                Diagnostics.ReportCritical("桌面程序异常终止", args.ExceptionObject as Exception);
+        };
+        Diagnostics.ReportCritical("桌面程序进入启动流程");
+        WindowRecovery.RecoverAfterRestart();
+
+        try { _configService = new ConfigService(); }
+        catch (Exception ex)
+        {
+            Diagnostics.Report("配置加载失败", ex);
+            System.Windows.MessageBox.Show("无法加载隐私锁配置，保护未启动。请检查账户、文件权限与备份后重试。",
+                "配置恢复", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+            return;
+        }
+        AppAppearance.Apply(_configService.Config);
         _auditLogService = new AuditLogService(_configService.ConfigDirectory);
         var helloService = new WindowsHelloService();
 
@@ -247,16 +272,6 @@ public partial class App : System.Windows.Application
             args.Handled = true;
         };
 
-        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
-        {
-            if (args.IsTerminating)
-            {
-                _guardService?.Dispose();
-                _watchdogService?.StopWatchdogAuthorized();
-                ProcessProtectionService.DisableDaclProtection();
-            }
-        };
-
         // Ensure Windows shutdown / reboot / logoff is NEVER blocked by MinimizeToTray or SelfProtection
         SessionEnding += OnAppSessionEnding;
         SystemEvents.SessionEnding += OnSystemSessionEnding;
@@ -314,6 +329,7 @@ public partial class App : System.Windows.Application
 
         _guardService.Start();
         _webGuardService.Start();
+        Diagnostics.ReportCritical("桌面守卫已启动");
     }
 
     private void OnAppSessionEnding(object sender, SessionEndingCancelEventArgs e)
@@ -366,7 +382,7 @@ public partial class App : System.Windows.Application
             if (!isUpgrade)
             {
                 // Clear managed browser URLBlocklist/hosts policies and authorize --uninstall-service during uninstall
-                try { WebPolicyService.ClearAllManagedPolicies(); } catch { }
+                try { WebPolicyService.ClearDesktopManagedPolicies(); } catch { }
                 roConfig.CreateOneTimeServiceUninstallToken();
             }
 
@@ -482,34 +498,44 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        SessionEnding -= OnAppSessionEnding;
-        SystemEvents.SessionEnding -= OnSystemSessionEnding;
-
-        _wakeUpCts?.Cancel();
-        _wakeUpEvent?.Set();
-        _wakeUpEvent?.Dispose();
-        _authorizedUninstallEvent?.Set();
-        _authorizedUninstallEvent?.Dispose();
-        _wakeUpCts?.Dispose();
-
-        _webGuardService?.Dispose();
-        _guardService?.Dispose();
-        _watchdogService?.Dispose();
-        ProcessProtectionService.DisableDaclProtection();
-
-        // Release locked config/audit file handles BEFORE releasing single-instance mutex
-        _auditLogService?.Dispose();
-        _configService?.Dispose();
-
         try
         {
-            _singleInstanceMutex?.ReleaseMutex();
+            RunExitCleanup(
+                ("解除会话事件订阅", () =>
+                {
+                    SessionEnding -= OnAppSessionEnding;
+                    SystemEvents.SessionEnding -= OnSystemSessionEnding;
+                }),
+                ("停止唤醒监听", () => _wakeUpCts?.Cancel()),
+                ("通知唤醒等待", () => _wakeUpEvent?.Set()),
+                ("释放唤醒事件", () => _wakeUpEvent?.Dispose()),
+                ("通知维护等待", () => _authorizedUninstallEvent?.Set()),
+                ("释放维护事件", () => _authorizedUninstallEvent?.Dispose()),
+                ("释放唤醒令牌", () => _wakeUpCts?.Dispose()),
+                ("释放网页守卫", () => _webGuardService?.Dispose()),
+                ("释放应用守卫", () => _guardService?.Dispose()),
+                ("释放看门狗", () => _watchdogService?.Dispose()),
+                ("恢复进程访问权限", () => ProcessProtectionService.DisableDaclProtection()),
+                ("释放审计日志", () => _auditLogService?.Dispose()),
+                ("释放配置", () => _configService?.Dispose()),
+                ("交还单实例互斥锁所有权", () =>
+                {
+                    if (_ownsSingleInstanceMutex) _singleInstanceMutex?.ReleaseMutex();
+                }),
+                ("释放单实例互斥锁", () => _singleInstanceMutex?.Dispose()));
         }
-        catch
+        finally
         {
-            // Ignore if not owned
+            base.OnExit(e);
         }
-        _singleInstanceMutex?.Dispose();
-        base.OnExit(e);
+    }
+
+    internal static void RunExitCleanup(params (string Name, Action Cleanup)[] steps)
+    {
+        foreach (var (name, cleanup) in steps)
+        {
+            try { cleanup(); }
+            catch (Exception error) { Diagnostics.ReportCritical(name + "失败", error); }
+        }
     }
 }

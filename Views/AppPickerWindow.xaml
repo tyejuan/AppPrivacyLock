@@ -7,8 +7,8 @@
         MinWidth="480"
         MinHeight="400"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource BgCanvas}"
-        Foreground="{StaticResource TextPrimary}">
+        Background="{DynamicResource BgCanvas}"
+        Foreground="{DynamicResource TextPrimary}">
     <Grid Margin="22,20,22,20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -22,10 +22,10 @@
             <TextBlock Text="添加正在运行的软件"
                        FontSize="17.5"
                        FontWeight="SemiBold"
-                       Foreground="{StaticResource TextPrimary}"/>
+                       Foreground="{DynamicResource TextPrimary}"/>
             <TextBlock Text="支持多选或双击直接添加，添加后立即生效"
                        FontSize="12"
-                       Foreground="{StaticResource TextSecondary}"
+                       Foreground="{DynamicResource TextSecondary}"
                        Margin="0,4,0,0"/>
         </StackPanel>
 
@@ -43,7 +43,7 @@
                          Padding="34,8,12,8"
                          TextChanged="SearchBox_TextChanged"/>
                 <Path Data="{StaticResource IconSearch}"
-                      Stroke="{StaticResource TextMuted}"
+                      Stroke="{DynamicResource TextMuted}"
                       StrokeThickness="1.7"
                       StrokeStartLineCap="Round"
                       Width="14" Height="14"
@@ -61,7 +61,7 @@
                     Height="38"
                     Padding="13,0">
                 <StackPanel Orientation="Horizontal">
-                    <Path Data="{StaticResource IconRefresh}" Stroke="{StaticResource TextPrimary}" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="14" Height="14" Stretch="Uniform" Margin="0,0,6,0"/>
+                    <Path Data="{StaticResource IconRefresh}" Stroke="{DynamicResource TextPrimary}" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="14" Height="14" Stretch="Uniform" Margin="0,0,6,0"/>
                     <TextBlock Text="刷新"/>
                 </StackPanel>
             </Button>
@@ -69,8 +69,8 @@
 
         <!-- App List -->
         <Border Grid.Row="2"
-                Background="{StaticResource BgSurface}"
-                BorderBrush="{StaticResource BorderSubtle}"
+                Background="{DynamicResource BgSurface}"
+                BorderBrush="{DynamicResource BorderSubtle}"
                 BorderThickness="1"
                 CornerRadius="11"
                 Padding="6">
@@ -85,7 +85,7 @@
                         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                         <Setter Property="Padding" Value="10,9"/>
                         <Setter Property="Margin" Value="0,1"/>
-                        <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
+                        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
                         <Setter Property="Background" Value="Transparent"/>
                         <Setter Property="Cursor" Value="Hand"/>
                         <Setter Property="Template">
@@ -125,7 +125,7 @@
                             <Border Grid.Column="0"
                                     Width="34" Height="34"
                                     CornerRadius="8"
-                                    Background="{StaticResource BgSurfaceElevated}"
+                                    Background="{DynamicResource BgSurfaceElevated}"
                                     Margin="0,0,12,0">
                                 <Grid>
                                     <TextBlock Text="{Binding InitialLetter}"
@@ -145,16 +145,16 @@
                                     <TextBlock Text="{Binding DisplayName}"
                                                FontSize="13.5"
                                                FontWeight="SemiBold"
-                                               Foreground="{StaticResource TextPrimary}"/>
+                                               Foreground="{DynamicResource TextPrimary}"/>
                                     <Border Background="#1B2434" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding ProcessName, StringFormat='{}{0}.exe'}"
                                                    FontSize="11"
-                                                   Foreground="{StaticResource TextSecondary}"/>
+                                                   Foreground="{DynamicResource TextSecondary}"/>
                                     </Border>
                                 </StackPanel>
                                 <TextBlock Text="{Binding WindowTitle}"
                                            FontSize="11.5"
-                                           Foreground="{StaticResource TextMuted}"
+                                           Foreground="{DynamicResource TextMuted}"
                                            TextTrimming="CharacterEllipsis"
                                            Margin="0,3,0,0"/>
                             </StackPanel>

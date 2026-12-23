@@ -19,8 +19,14 @@ public enum LockMode
     BlurOverlay = 1
 }
 
+public enum AppearanceMode { System, Light, Dark }
+public enum AppearanceSkin { Mist, Stone, Iris }
+
 public class AppConfig
 {
+    internal AppConfig CopyForImport() => (AppConfig)MemberwiseClone();
+    public AppearanceMode AppearanceMode { get; set; }
+    public AppearanceSkin AppearanceSkin { get; set; }
     public bool ProtectionEnabled { get; set; } = true;
     public LockMode LockMode { get; set; } = LockMode.MinimizeIntercept;
     public bool EnableWindowsHello { get; set; } = true;

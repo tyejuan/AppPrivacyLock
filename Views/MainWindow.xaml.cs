@@ -118,6 +118,8 @@ public partial class MainWindow : Window
         Loaded += MainWindow_Loaded;
         SourceInitialized += MainWindow_SourceInitialized;
         Closing += MainWindow_Closing;
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnSystemAppearanceChanged;
+        Closed += (_, _) => Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnSystemAppearanceChanged;
     }
 
     public void PrepareHiddenStart()
@@ -164,9 +166,7 @@ public partial class MainWindow : Window
 
         var (available, statusText) = await _helloService.CheckAvailabilityAsync();
         HelloStatusText.Text = statusText;
-        HelloStatusText.Foreground = available
-            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153))
-            : new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+        HelloStatusText.SetResourceReference(TextBlock.ForegroundProperty, available ? "SuccessFg" : "WarnFg");
 
         await SyncAutoStartPathAsync();
         await RefreshSystemServiceStatusAsync();
@@ -210,8 +210,8 @@ public partial class MainWindow : Window
         {
             case GuardianServiceState.Running:
                 SystemServiceStatusText.Text = "运行中（SYSTEM 守护）";
-                SystemServiceStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
-                SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(12, 41, 32));
+                SystemServiceStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
+                SystemServiceBadge.SetResourceReference(Border.BackgroundProperty, "SuccessBg");
                 InstallSystemServiceLabel.Text = "重新安装 / 刷新路径";
                 UninstallSystemServiceButton.Visibility = Visibility.Visible;
                 AutoStartHintText.Text = "SYSTEM 守护服务已接管开机自启与底层网页策略（无需重复配置计划任务）";
@@ -219,8 +219,8 @@ public partial class MainWindow : Window
 
             case GuardianServiceState.RunningDifferentPath:
                 SystemServiceStatusText.Text = "运行中（指向旧目录）";
-                SystemServiceStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
-                SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 29, 11));
+                SystemServiceStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarnFg");
+                SystemServiceBadge.SetResourceReference(Border.BackgroundProperty, "WarnBg");
                 InstallSystemServiceLabel.Text = "刷新服务指向当前路径";
                 UninstallSystemServiceButton.Visibility = Visibility.Visible;
                 AutoStartHintText.Text = "检测到 SYSTEM 服务指向旧目录，建议前往「自我保护」刷新服务路径";
@@ -228,8 +228,8 @@ public partial class MainWindow : Window
 
             case GuardianServiceState.Stopped:
                 SystemServiceStatusText.Text = "已安装（未启动）";
-                SystemServiceStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
-                SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 29, 11));
+                SystemServiceStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarnFg");
+                SystemServiceBadge.SetResourceReference(Border.BackgroundProperty, "WarnBg");
                 InstallSystemServiceLabel.Text = "启动 / 重装 SYSTEM 服务";
                 UninstallSystemServiceButton.Visibility = Visibility.Visible;
                 AutoStartHintText.Text = "管理员模式下自动使用免 UAC 计划任务静默拉起";
@@ -237,8 +237,8 @@ public partial class MainWindow : Window
 
             default:
                 SystemServiceStatusText.Text = "未安装";
-                SystemServiceStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184));
-                SystemServiceBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(27, 36, 52));
+                SystemServiceStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+                SystemServiceBadge.SetResourceReference(Border.BackgroundProperty, "BgSurfaceElevated");
                 InstallSystemServiceLabel.Text = "安装并启动 SYSTEM 服务";
                 UninstallSystemServiceButton.Visibility = Visibility.Collapsed;
                 AutoStartHintText.Text = "管理员模式下自动使用免 UAC 计划任务静默拉起";
@@ -427,15 +427,15 @@ public partial class MainWindow : Window
         if (isAdmin)
         {
             PrivilegeBadgeText.Text = "管理员权限";
-            PrivilegeBadgeText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
-            PrivilegeBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(12, 41, 32));
+            PrivilegeBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
+            PrivilegeBadge.SetResourceReference(Border.BackgroundProperty, "SuccessBg");
             ElevateButton.Visibility = Visibility.Collapsed;
         }
         else
         {
             PrivilegeBadgeText.Text = "普通权限";
-            PrivilegeBadgeText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
-            PrivilegeBadge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(44, 29, 11));
+            PrivilegeBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "WarnFg");
+            PrivilegeBadge.SetResourceReference(Border.BackgroundProperty, "WarnBg");
             ElevateButton.Visibility = Visibility.Visible;
         }
     }
@@ -443,6 +443,9 @@ public partial class MainWindow : Window
     private void LoadSettingsToUI()
     {
         var cfg = _configService.Config;
+        AppearanceSkinCombo.SelectedIndex = Enum.IsDefined(cfg.AppearanceSkin) ? (int)cfg.AppearanceSkin : 0;
+        AppearanceModeCombo.SelectedIndex = Enum.IsDefined(cfg.AppearanceMode) ? (int)cfg.AppearanceMode : 0;
+        AppAppearance.Apply(cfg);
         MinimizeModeRadio.IsChecked = cfg.LockMode == LockMode.MinimizeIntercept;
         OverlayModeRadio.IsChecked = cfg.LockMode == LockMode.BlurOverlay;
         EnableHelloCheckBox.IsChecked = cfg.EnableWindowsHello;
@@ -473,6 +476,30 @@ public partial class MainWindow : Window
         UseHostsFallbackCheckBox.IsChecked = cfg.UseHostsFallbackForHardBlock;
         LoadScheduleToUI();
         RefreshWebAndScheduleUI();
+    }
+
+    private void Appearance_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing || AppearanceModeCombo.SelectedIndex < 0 || AppearanceSkinCombo.SelectedIndex < 0)
+            return;
+
+        var cfg = _configService.Config;
+        cfg.AppearanceMode = (AppearanceMode)AppearanceModeCombo.SelectedIndex;
+        cfg.AppearanceSkin = (AppearanceSkin)AppearanceSkinCombo.SelectedIndex;
+        AppAppearance.Apply(cfg);
+        _configService.Save();
+    }
+
+    private void OnSystemAppearanceChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is not (Microsoft.Win32.UserPreferenceCategory.General or Microsoft.Win32.UserPreferenceCategory.Color))
+            return;
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_configService.Config.AppearanceMode == AppearanceMode.System)
+                AppAppearance.Apply(_configService.Config);
+        });
     }
 
     private void UpdateSelfProtectSubControls()
@@ -521,14 +548,12 @@ public partial class MainWindow : Window
         ToggleProtectionLabel.Text = enabled ? "暂停保护" : "恢复保护";
         ToggleProtectionIcon.Data = (Geometry)FindResource(enabled ? "IconPause" : "IconPlay");
 
-        var activeBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
-        var pausedBrush = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
 
         GuardStateText.Text = !enabled
             ? "已暂停保护"
             : (scheduleActive ? "保护运行中" : "日程休眠中");
-        GuardStateText.Foreground = (enabled && scheduleActive) ? activeBrush : pausedBrush;
-        GuardStatusDot.Fill = (enabled && scheduleActive) ? activeBrush : pausedBrush;
+        GuardStateText.SetResourceReference(TextBlock.ForegroundProperty, enabled && scheduleActive ? "SuccessFg" : "WarnFg");
+        GuardStatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, enabled && scheduleActive ? "SuccessFg" : "WarnFg");
         RefreshWebAndScheduleUI();
 
         if (_trayIcon != null)
@@ -632,6 +657,11 @@ public partial class MainWindow : Window
 
     public async void ShowMainWindowFromTray(bool requireAuthOverride = false)
     {
+        if (_guardService.PromptBusy)
+        {
+            _guardService.RaiseActivePrompt();
+            return;
+        }
         bool isHiddenOrMin = !IsVisible || WindowState == WindowState.Minimized;
         bool needAuth = isHiddenOrMin &&
             (_configService.Config.RequireAuthForSettings ||
@@ -852,7 +882,8 @@ public partial class MainWindow : Window
 
         bool exists = _appsCollection.Any(a =>
             string.Equals(a.NormalizedKey, newItem.NormalizedKey, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(a.ProcessName, newItem.ProcessName, StringComparison.OrdinalIgnoreCase));
+            ((string.IsNullOrWhiteSpace(a.ExecutablePath) || string.IsNullOrWhiteSpace(newItem.ExecutablePath)) &&
+             string.Equals(a.ProcessName, newItem.ProcessName, StringComparison.OrdinalIgnoreCase)));
 
         if (exists)
             return false;
@@ -1325,8 +1356,7 @@ public partial class MainWindow : Window
             GuardianIpc.NotifyAuthorizedExit(graceSeconds: 15);
             _watchdogService.StopWatchdogAuthorized();
             ProcessProtectionService.DisableDaclProtection();
-            _ = Task.Run(GuardianIpc.NotifyPauseGuard);
-
+            // The bounded restart grace already covers UAC. A separate pause can outlive cancellation.
             string token = _configService.CreateOneTimeRestartToken();
             Process.Start(new ProcessStartInfo
             {
@@ -1352,6 +1382,7 @@ public partial class MainWindow : Window
                     _watchdogService.SetEnabled(true, _configService.Config.EnableProcessDaclHardening);
                 }
             }
+            if (_configService.Config.ProtectionEnabled) _ = Task.Run(GuardianIpc.NotifyResumeGuard);
             LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已取消管理员权限提升";
         }
     }
@@ -1590,17 +1621,17 @@ public partial class MainWindow : Window
         if (!_configService.Config.WebGuardEnabled)
         {
             WebPolicyStatusText.Text = "网页守卫已暂停";
-            WebPolicyStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184));
+            WebPolicyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
         }
         else if (canHardPolicy)
         {
             WebPolicyStatusText.Text = "双引擎就绪（UIA + 官方底层策略）";
-            WebPolicyStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
+            WebPolicyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
         }
         else
         {
             WebPolicyStatusText.Text = "UIA 引擎运行中（安装 SYSTEM 服务可激活底层硬屏蔽）";
-            WebPolicyStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+            WebPolicyStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarnFg");
         }
 
         UpdateScheduleBadgeUI();
@@ -1955,17 +1986,17 @@ public partial class MainWindow : Window
         if (!sched.Enabled)
         {
             ScheduleStatusText.Text = "全天候生效";
-            ScheduleStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(148, 163, 184));
+            ScheduleStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
         }
         else if (sched.IsActiveAt(DateTime.Now))
         {
             ScheduleStatusText.Text = $"守护时段内（{sched.SummaryText}）";
-            ScheduleStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 211, 153));
+            ScheduleStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessFg");
         }
         else
         {
             ScheduleStatusText.Text = $"休眠时段（{sched.SummaryText}）";
-            ScheduleStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(251, 191, 36));
+            ScheduleStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarnFg");
         }
     }
 
@@ -2091,8 +2122,8 @@ public partial class MainWindow : Window
         try
         {
             var payload = ConfigBackupCrypto.ImportFromFile(ofd.FileName, passDialog.Passphrase);
-            var cfg = _configService.Config;
-
+            var previous = _configService.Config;
+            var cfg = previous.CopyForImport();
             cfg.LockMode = payload.LockMode;
             cfg.AutoRelockSeconds = payload.AutoRelockSeconds;
             cfg.RelockOnMinimize = payload.RelockOnMinimize;
@@ -2106,40 +2137,52 @@ public partial class MainWindow : Window
             cfg.UseHostsFallbackForHardBlock = payload.UseHostsFallbackForHardBlock;
             cfg.GlobalSchedule = payload.GlobalSchedule ?? new ScheduleConfig();
 
-            cfg.ProtectedApps.Clear();
-            _appsCollection.Clear();
-            foreach (var app in payload.ProtectedApps)
+            cfg.ProtectedApps = payload.ProtectedApps;
+            cfg.WebRules = payload.WebRules;
+            cfg.TitleLockRules = payload.TitleLockRules;
+            if (!Enum.IsDefined(cfg.LockMode) || cfg.AutoRelockSeconds < 0 ||
+                cfg.ProtectedApps == null || cfg.WebRules == null || cfg.TitleLockRules == null ||
+                cfg.ProtectedApps.Any(a => a == null || string.IsNullOrWhiteSpace(a.ProcessName) ||
+                    (a.CustomLockMode is { } mode && !Enum.IsDefined(mode))) ||
+                cfg.WebRules.Any(w => w == null || string.IsNullOrWhiteSpace(w.Pattern) ||
+                    !Enum.IsDefined(w.Mode) || !Enum.IsDefined(w.InterceptAction)) ||
+                cfg.TitleLockRules.Any(t => t == null || string.IsNullOrWhiteSpace(t.TitleKeyword) || !Enum.IsDefined(t.LockMode)))
+                throw new InvalidOperationException("备份中的应用或规则无效。");
+            var ids = cfg.WebRules.Select(w => w.Id).Concat(cfg.TitleLockRules.Select(t => t.Id)).ToArray();
+            if (ids.Any(string.IsNullOrWhiteSpace) || ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() != ids.Length)
+                throw new InvalidOperationException("备份中存在重复或空白规则 ID。");
+            foreach (var app in cfg.ProtectedApps)
             {
                 app.IsUnlocked = false;
                 app.UpdateStatusText();
-                cfg.ProtectedApps.Add(app);
-                _appsCollection.Add(app);
             }
+            foreach (var rule in cfg.WebRules) rule.TempAllowUntilUtcTicks = 0;
 
-            cfg.WebRules.Clear();
-            _webRulesCollection.Clear();
-            foreach (var rule in payload.WebRules)
+            void RefreshImportedSettings(AppConfig current)
             {
-                rule.TempAllowUntilUtcTicks = 0;
-                cfg.WebRules.Add(rule);
-                _webRulesCollection.Add(rule);
+                _appsCollection.Clear();
+                foreach (var app in current.ProtectedApps) _appsCollection.Add(app);
+                _webRulesCollection.Clear();
+                foreach (var rule in current.WebRules) _webRulesCollection.Add(rule);
+                _titleRulesCollection.Clear();
+                foreach (var rule in current.TitleLockRules) _titleRulesCollection.Add(rule);
+                _isInitializing = true;
+                try { LoadSettingsToUI(); }
+                finally { _isInitializing = false; }
+                _guardService.RefreshProtectionMode();
+                _guardService.LockAllApps("配置更新，重新锁定应用");
+                _webGuardService.ResetAfterImport();
+                RefreshUIState();
             }
 
-            cfg.TitleLockRules.Clear();
-            _titleRulesCollection.Clear();
-            foreach (var tr in payload.TitleLockRules)
+            _configService.ReplaceConfig(cfg);
+            try { RefreshImportedSettings(cfg); }
+            catch
             {
-                cfg.TitleLockRules.Add(tr);
-                _titleRulesCollection.Add(tr);
+                _configService.ReplaceConfig(previous);
+                RefreshImportedSettings(previous);
+                throw;
             }
-
-            _configService.Save();
-            _isInitializing = true;
-            LoadSettingsToUI();
-            _isInitializing = false;
-            _guardService.RefreshProtectionMode();
-            _webGuardService.SyncHardBlockPoliciesAsync();
-            RefreshUIState();
 
             _auditLogService.Record(AuditLevel.Warn, "配置迁移",
                 $"已导入加密配置：{cfg.ProtectedApps.Count} 个受保护应用、{cfg.WebRules.Count} 条网站规则、{cfg.TitleLockRules.Count} 条标题锁");

@@ -21,6 +21,7 @@ internal static class ServiceNative
 
     public const uint WTS_CONSOLE_CONNECT = 0x1;
     public const uint WTS_SESSION_LOGON = 0x5;
+    public const uint WTS_SESSION_LOGOFF = 0x6;
     public const uint WTS_SESSION_UNLOCK = 0x8;
 
     public const uint MAXIMUM_ALLOWED = 0x02000000;
@@ -108,8 +109,30 @@ internal static class ServiceNative
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetServiceStatus(IntPtr hServiceStatus, ref SERVICE_STATUS lpServiceStatus);
 
-    [DllImport("kernel32.dll")]
-    public static extern uint WTSGetActiveConsoleSessionId();
+    internal const int WTSActive = 0;
+    internal const int WTSDisconnected = 4;
+    internal const int WTSUserName = 5;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WTS_SESSION_INFO
+    {
+        internal uint SessionId;
+        internal IntPtr WinStationName;
+        internal int State;
+    }
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool WTSEnumerateSessionsW(IntPtr server, int reserved, int version,
+        out IntPtr sessions, out int count);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool WTSQuerySessionInformationW(IntPtr server, uint sessionId, int infoClass,
+        out IntPtr buffer, out int bytes);
+
+    [DllImport("wtsapi32.dll")]
+    internal static extern void WTSFreeMemory(IntPtr memory);
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

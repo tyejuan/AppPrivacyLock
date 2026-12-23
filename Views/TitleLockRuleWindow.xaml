@@ -6,19 +6,19 @@
         SizeToContent="Height"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource BgCanvas}"
-        Foreground="{StaticResource TextPrimary}">
+        Background="{DynamicResource BgCanvas}"
+        Foreground="{DynamicResource TextPrimary}">
     <StackPanel Margin="24,20,24,22">
-        <TextBlock Text="窗口标题关键词锁" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-        <TextBlock Text="无需锁定整个软件，仅当窗口标题包含指定关键词时自动上锁（例如「私密」「工资表」「财务」）" FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,16"/>
+        <TextBlock Text="窗口标题关键词锁" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+        <TextBlock Text="无需锁定整个软件，仅当窗口标题包含指定关键词时自动上锁（例如「私密」「工资表」「财务」）" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,16"/>
 
-        <TextBlock Text="规则备注名称（可选）" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+        <TextBlock Text="规则备注名称（可选）" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,6"/>
         <TextBox x:Name="NameBox" Style="{StaticResource DarkTextBox}" Height="36" Margin="0,0,0,12"/>
 
-        <TextBlock Text="窗口标题关键词（不区分大小写）*" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+        <TextBlock Text="窗口标题关键词（不区分大小写）*" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,6"/>
         <TextBox x:Name="KeywordBox" Style="{StaticResource DarkTextBox}" Height="36" Margin="0,0,0,12"/>
 
-        <TextBlock Text="限定进程名（可选，不含 .exe，留空匹配所有窗口）" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+        <TextBlock Text="限定进程名（可选，不含 .exe，留空匹配所有窗口）" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,6"/>
         <TextBox x:Name="ProcessFilterBox" Style="{StaticResource DarkTextBox}" Height="36" Margin="0,0,0,14"/>
 
         <Grid Margin="0,0,0,12">
@@ -26,7 +26,7 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="150"/>
             </Grid.ColumnDefinitions>
-            <TextBlock Grid.Column="0" Text="锁定方式" FontSize="12.5" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="0" Text="锁定方式" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
             <ComboBox x:Name="ModeCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}">
                 <ComboBoxItem Content="实时遮罩覆盖" Tag="1"/>
                 <ComboBoxItem Content="最小化拦截" Tag="0"/>
@@ -38,7 +38,7 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="150"/>
             </Grid.ColumnDefinitions>
-            <TextBlock Grid.Column="0" Text="超时自动重锁" FontSize="12.5" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="0" Text="超时自动重锁" FontSize="12.5" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
             <ComboBox x:Name="TimeoutCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}">
                 <ComboBoxItem Content="不按时间重锁" Tag="0"/>
                 <ComboBoxItem Content="1 分钟" Tag="60"/>
@@ -48,7 +48,7 @@
             </ComboBox>
         </Grid>
 
-        <TextBlock x:Name="ErrorText" Foreground="{StaticResource DangerFg}" FontSize="12" Margin="0,0,0,10" Visibility="Collapsed"/>
+        <TextBlock x:Name="ErrorText" Foreground="{DynamicResource DangerFg}" FontSize="12" Margin="0,0,0,10" Visibility="Collapsed"/>
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="取消" Style="{StaticResource SecondaryButton}" Click="CancelButton_Click" Margin="0,0,10,0" MinWidth="82"/>
