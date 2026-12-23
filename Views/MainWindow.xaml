@@ -510,7 +510,7 @@
                                 <TextBlock x:Name="WebSummaryBadgeText" Text="共 0 条规则" FontSize="11.5" Foreground="{DynamicResource TextSecondary}"/>
                             </Border>
                         </StackPanel>
-                        <TextBlock Text="双引擎管控：免插件网页隐私锁（支持无痕）+ Chrome/Edge/Firefox 官方底层强力屏蔽" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,4,0,0"/>
+                        <TextBlock Text="免插件网页隐私锁与直接拦截/重定向（支持 Chrome / Edge / Firefox 及无痕模式）" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,4,0,0"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Style="{StaticResource PrimaryButton}" Click="AddOpenWebTabButton_Click" Margin="0,0,8,0">
@@ -545,8 +545,8 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="启用网页监控与屏蔽总开关" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
-                                <Border x:Name="WebPolicyBadge" CornerRadius="8" Background="{DynamicResource BgSurfaceElevated}" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="启用网页隐私锁与拦截总开关" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                <Border x:Name="WebPolicyBadge" Visibility="Collapsed" CornerRadius="8" Background="{DynamicResource BgSurfaceElevated}" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
                                     <TextBlock x:Name="WebPolicyStatusText" Text="策略同步就绪" FontSize="11" Foreground="{DynamicResource TextSecondary}"/>
                                 </Border>
                             </StackPanel>
@@ -569,14 +569,10 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="22"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="记录网页访问审计日志（DPAPI 加密）" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
                             <CheckBox x:Name="EnableWebAuditCheckBox" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
-                            <TextBlock Grid.Column="3" Text="为硬屏蔽启用 hosts 域名兜底" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
-                            <CheckBox x:Name="UseHostsFallbackCheckBox" Grid.Column="4" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
+                            <CheckBox x:Name="UseHostsFallbackCheckBox" Visibility="Collapsed" Style="{StaticResource ToggleSwitch}" Click="WebSettingCheckBox_Changed"/>
                         </Grid>
                     </StackPanel>
                 </Border>
@@ -588,7 +584,7 @@
                             <Path Data="{StaticResource IconGlobe}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" Width="24" Height="24" Stretch="Uniform"/>
                         </Border>
                         <TextBlock Text="暂无网页隐私锁或屏蔽规则" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" HorizontalAlignment="Center"/>
-                        <TextBlock Text="添加邮箱、网盘、财务后台等敏感域名启用「网页隐私锁」（访问时弹密码/Hello）；或添加娱乐/危险网站启用「强力屏蔽」（官方底层零闪屏阻断）。"
+                        <TextBlock Text="添加邮箱、网盘、财务后台等敏感网站启用「网页隐私锁」（访问时弹密码/Hello）；或启用「直接拦截 / 重定向」免弹窗自动跳转或关闭标签。"
                                    FontSize="12" Foreground="{DynamicResource TextSecondary}" TextAlignment="Center" TextWrapping="Wrap" LineHeight="19" Margin="0,8,0,18"/>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                             <Button Style="{StaticResource PrimaryButton}" Click="AddOpenWebTabButton_Click" Padding="15,9" Margin="0,0,10,0">
@@ -1379,7 +1375,7 @@
                                Foreground="{DynamicResource TextSecondary}"
                                TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Column="1"
-                               Text="AppPrivacyLock v1.2.21"
+                               Text="AppPrivacyLock v1.2.22"
                                FontSize="11"
                                Foreground="{DynamicResource TextMuted}"
                                Margin="12,0,0,0"/>

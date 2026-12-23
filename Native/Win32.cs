@@ -18,8 +18,10 @@ internal static class Win32
     public const byte VK_BACK = 0x08;
     public const byte VK_RETURN = 0x0D;
     public const byte VK_CONTROL = 0x11;
+    public const byte VK_MENU = 0x12;
     public const byte VK_DELETE = 0x2E;
     public const byte VK_A_KEY = 0x41;
+    public const byte VK_D_KEY = 0x44;
     public const byte VK_L_KEY = 0x4C;
     public const byte VK_W = 0x57;
     public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -354,6 +356,19 @@ internal static class Win32
     }
 
     internal static bool SendCtrlLOnly() => SendKeyCombo(VK_CONTROL, VK_L_KEY);
+
+    internal static bool SendAltDOnly() => SendKeyCombo(VK_MENU, VK_D_KEY);
+
+    internal static bool SendEnterOnly(IntPtr expectedWindow = default)
+    {
+        if (expectedWindow != IntPtr.Zero && GetForegroundWindow() != expectedWindow) return false;
+        var inputs = new INPUT[]
+        {
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = 0 } } },
+            new() { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = VK_RETURN, dwFlags = KEYEVENTF_KEYUP } } }
+        };
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == (uint)inputs.Length;
+    }
 
     internal static bool SendUrlTextAndEnter(string targetUrl, IntPtr expectedWindow)
     {

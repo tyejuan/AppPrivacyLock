@@ -33,40 +33,21 @@
             <Grid Margin="0,0,0,14">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="10"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="8"/>
-                    <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
 
-                <RadioButton x:Name="PrivacyLockRadio" Grid.Row="0" Grid.Column="0" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" IsChecked="True" Checked="ModeRadio_Changed">
+                <RadioButton x:Name="PrivacyLockRadio" Grid.Column="0" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" IsChecked="True" Checked="ModeRadio_Changed">
                     <StackPanel>
-                        <TextBlock Text="网页隐私锁" FontSize="12.5" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                        <TextBlock Text="网页隐私锁" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentText}"/>
                         <TextBlock Text="回车访问弹遮罩与密码/Hello，验证后放行" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     </StackPanel>
                 </RadioButton>
 
-                <RadioButton x:Name="DirectInterceptRadio" Grid.Row="0" Grid.Column="2" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" Checked="ModeRadio_Changed">
+                <RadioButton x:Name="DirectInterceptRadio" Grid.Column="2" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" Checked="ModeRadio_Changed">
                     <StackPanel>
                         <TextBlock Text="直接拦截 / 重定向" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource WarnFg}"/>
                         <TextBlock Text="不弹密码框，回车访问直接重定向或关标签" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                    </StackPanel>
-                </RadioButton>
-
-                <RadioButton x:Name="HardBlockRadio" Grid.Row="2" Grid.Column="0" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" Checked="ModeRadio_Changed">
-                    <StackPanel>
-                        <TextBlock Text="官方底层硬屏蔽" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource DangerFg}"/>
-                        <TextBlock Text="浏览器官方策略零闪屏阻断（无视无痕与代理）" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                    </StackPanel>
-                </RadioButton>
-
-                <RadioButton x:Name="MonitorOnlyRadio" Grid.Row="2" Grid.Column="2" GroupName="WebMode" Style="{StaticResource ModeCardRadio}" Checked="ModeRadio_Changed">
-                    <StackPanel>
-                        <TextBlock Text="仅监控告警（不拦截）" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399"/>
-                        <TextBlock Text="不弹遮罩不关闭，静默写入高危审计日志" FontSize="11" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     </StackPanel>
                 </RadioButton>
             </Grid>

@@ -1574,7 +1574,10 @@ public partial class WebGuardService : IDisposable
                 }
 
                 // Keep the curtain until the browser reports the committed destination.
-                long redirectDeadline = Environment.TickCount64 + initialRedirectWaitMs;
+                // If the page stole focus mid-load and swallowed the first Enter, retry once automatically around 750ms.
+                long redirectStart = Environment.TickCount64;
+                long redirectDeadline = redirectStart + initialRedirectWaitMs;
+                bool retriedOnce = false;
                 while (Environment.TickCount64 < redirectDeadline)
                 {
                     await Task.Delay(100);
@@ -1583,6 +1586,16 @@ public partial class WebGuardService : IDisposable
                     if (_disposed || epoch != _authorizationEpoch || _overlayTargetHwnd != browserHwnd) return;
                     if (CompleteRedirectIfConfirmed(redirect, destination, rule, browserName, displayTarget))
                         return;
+
+                    if (!retriedOnce && initialRedirectWaitMs >= 1200 &&
+                        Environment.TickCount64 - redirectStart >= 750 &&
+                        destination.Success &&
+                        !IsExpectedDestination(destination.Url, safeTarget) &&
+                        TargetAlive())
+                    {
+                        retriedOnce = true;
+                        await RedirectThroughAddressBarAsync(browserHwnd, safeTarget, interceptedPage?.SelectedTab, TargetAlive, CurrentTarget);
+                    }
                 }
                 Diagnostics.Report("网页重定向目标未确认");
                 KeepForManualRetry(browserHwnd, isRedirect: true);
@@ -1706,6 +1719,28 @@ public partial class WebGuardService : IDisposable
     {
         if (!targetAlive()) return false;
         if (!currentTarget() && !Win32.ForceForegroundWindow(browser)) return false;
+
+        // Primary path: atomic UIA SetFocus() + ValuePattern.SetValue(target) + Enter.
+        // Immune to Ctrl+L shortcut conflicts, IME composition, partial selection, and omnibox autocomplete.
+        var directSet = await Task.Run(() => SetAddressBarUrl(browser, target, sourceTab));
+        if (!targetAlive()) return false;
+        if (directSet.Success &&
+            (string.Equals(directSet.Url.Trim(), target, StringComparison.OrdinalIgnoreCase) ||
+             IsExpectedDestination(directSet.Url, target)))
+        {
+            await Task.Delay(25);
+            if (!targetAlive()) return false;
+            if (!currentTarget()) Win32.ForceForegroundWindow(browser);
+            if (Win32.SendEnterOnly(browser))
+                return true;
+        }
+        else if (sourceTab != null && directSet.Selected != null && directSet.Selected != sourceTab)
+        {
+            return false;
+        }
+
+        // Fallback path (for browsers where UIA ValuePattern is read-only): Ctrl+L / Alt+D + Unicode SendInput + Enter.
+        if (!currentTarget() && !Win32.ForceForegroundWindow(browser)) return false;
         if (!Win32.SendCtrlLOnly()) return false;
 
         for (int attempt = 0; attempt < 8 && targetAlive(); attempt++)
@@ -1714,7 +1749,7 @@ public partial class WebGuardService : IDisposable
             if (attempt == 4)
             {
                 if (!currentTarget()) Win32.ForceForegroundWindow(browser);
-                Win32.SendCtrlLOnly();
+                Win32.SendAltDOnly();
                 await Task.Delay(60);
             }
             var state = await Task.Run(() => ReadBrowser(browser, sourceTab == null ? "destination" : "address", waitForCooldown: true));
@@ -2139,13 +2174,13 @@ public partial class WebGuardService : IDisposable
 
     private static AutomationElement? FindAddressBarElement(AutomationElement root, string browserName)
     {
-        // Search only browser UI chrome (skipping ControlType.Document web DOM) so large web pages never hang UIA.
+        // Search only browser UI chrome (skipping ControlType.Document, Bookmarks, Extensions) so large web pages never hang UIA.
         var edits = FindChromeElementsSkippingDocument(
             root,
             e => e.Current.ControlType == ControlType.Edit,
             maxResults: 12,
-            maxNodesVisited: 450,
-            maxDepth: 10);
+            maxNodesVisited: 1200,
+            maxDepth: 14);
 
         AutomationElement? fallbackCandidate = null;
         foreach (var elem in edits)

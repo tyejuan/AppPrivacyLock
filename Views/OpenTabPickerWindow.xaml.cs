@@ -85,13 +85,9 @@ public partial class OpenTabPickerWindow : Window
         }
 
         string? modeTag = (ModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
-        WebRuleMode mode = modeTag switch
-        {
-            "direct" => WebRuleMode.DirectIntercept,
-            "hard" => WebRuleMode.HardBlock,
-            "monitor" => WebRuleMode.MonitorAlertOnly,
-            _ => WebRuleMode.PrivacyLock
-        };
+        WebRuleMode mode = modeTag == "direct"
+            ? WebRuleMode.DirectIntercept
+            : WebRuleMode.PrivacyLock;
 
         bool relockOnLeave = RelockOnLeaveCheckBox.IsChecked == true;
         CreatedRules.Clear();

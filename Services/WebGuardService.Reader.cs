@@ -34,7 +34,20 @@ public partial class WebGuardService
         }
     }
 
-    internal static Reading ReadBrowser(IntPtr hwnd, string operation, bool waitForCooldown = false)
+    internal static Reading SetAddressBarUrl(IntPtr hwnd, string targetUrl, string? expectedSelectedTab = null)
+    {
+        if (hwnd == IntPtr.Zero || string.IsNullOrWhiteSpace(targetUrl)) return new();
+        string urlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(targetUrl));
+        string tabB64 = string.IsNullOrWhiteSpace(expectedSelectedTab)
+            ? "-"
+            : Convert.ToBase64String(Encoding.UTF8.GetBytes(expectedSelectedTab));
+        return SendReaderCommand($"seturl {hwnd.ToInt64()} {urlB64} {tabB64}", timeoutSec: 3, waitForCooldown: true);
+    }
+
+    internal static Reading ReadBrowser(IntPtr hwnd, string operation, bool waitForCooldown = false) =>
+        SendReaderCommand($"{operation} {hwnd.ToInt64()}", timeoutSec: operation == "picker" ? 9 : 3, waitForCooldown);
+
+    private static Reading SendReaderCommand(string command, int timeoutSec, bool waitForCooldown)
     {
         lock (ReaderGate)
         {
@@ -58,10 +71,10 @@ public partial class WebGuardService
                         StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8
                     }) ?? throw new IOException();
                 }
-                _reader.StandardInput.WriteLine($"{operation} {hwnd.ToInt64()}");
+                _reader.StandardInput.WriteLine(command);
                 _reader.StandardInput.Flush();
                 string? line = _reader.StandardOutput.ReadLineAsync()
-                    .WaitAsync(TimeSpan.FromSeconds(operation == "picker" ? 9 : 3)).GetAwaiter().GetResult();
+                    .WaitAsync(TimeSpan.FromSeconds(timeoutSec)).GetAwaiter().GetResult();
                 return JsonSerializer.Deserialize<Reading>(line ?? throw new EndOfStreamException()) ?? new();
             }
             catch (Exception ex)
@@ -112,10 +125,24 @@ public partial class WebGuardService
             while (input.ReadLine() is string line)
             {
                 var parts = line.Split(' ');
-                if (parts.Length != 2 || !long.TryParse(parts[1], out long value)) return;
+                if (parts.Length < 2 || !long.TryParse(parts[1], out long value)) return;
                 deadline.Change(parts[0] == "picker" ? 8000 : 2500, Timeout.Infinite);
                 Reading result;
-                try { result = InspectBrowser(new IntPtr(value), parts[0]); }
+                try
+                {
+                    if (parts[0] == "seturl" && parts.Length == 4)
+                    {
+                        string targetUrl = Encoding.UTF8.GetString(Convert.FromBase64String(parts[2]));
+                        string? expectedTab = parts[3] == "-"
+                            ? null
+                            : Encoding.UTF8.GetString(Convert.FromBase64String(parts[3]));
+                        result = SetUrlInReader(new IntPtr(value), targetUrl, expectedTab);
+                    }
+                    else
+                    {
+                        result = InspectBrowser(new IntPtr(value), parts[0]);
+                    }
+                }
                 catch (Exception) { result = new(); }
                 output.WriteLine(JsonSerializer.Serialize(result));
                 deadline.Change(Timeout.Infinite, Timeout.Infinite);
@@ -126,14 +153,15 @@ public partial class WebGuardService
 
     /// <summary>
     /// Breadth-first search of browser UI chrome that strictly skips ControlType.Document (web page DOM),
-    /// preventing massive web DOMs from hanging UI Automation and eliminating brittle hardcoded view_XXXX IDs.
+    /// BookmarkBarView, ExtensionsToolbarDesktop, SavedTabGroupBar and MultiContentsView so large web pages
+    /// or bookmark bars never hang UIA or exhaust the node budget.
     /// </summary>
     internal static List<AutomationElement> FindChromeElementsSkippingDocument(
         AutomationElement root,
         Func<AutomationElement, bool> predicate,
         int maxResults,
-        int maxNodesVisited = 400,
-        int maxDepth = 10)
+        int maxNodesVisited = 1200,
+        int maxDepth = 14)
     {
         var matches = new List<AutomationElement>();
         var walker = TreeWalker.ControlViewWalker;
@@ -149,12 +177,24 @@ public partial class WebGuardService
             if (depth > 0)
             {
                 ControlType? ct = null;
-                try { ct = node.Current.ControlType; }
+                string cls = string.Empty;
+                string autoId = string.Empty;
+                try
+                {
+                    ct = node.Current.ControlType;
+                    cls = node.Current.ClassName ?? string.Empty;
+                    autoId = node.Current.AutomationId ?? string.Empty;
+                }
                 catch (ElementNotAvailableException) { continue; }
                 catch { continue; }
 
-                // Never descend into rendered web page content (thousands of DOM nodes!)
-                if (ct == ControlType.Document)
+                // Never descend into rendered web page content, bookmarks bar, or extension overflow containers
+                if (ct == ControlType.Document ||
+                    autoId.Equals("view_1025", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Equals("BookmarkBarView", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Equals("SavedTabGroupBar", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Equals("ExtensionsToolbarDesktop", StringComparison.OrdinalIgnoreCase) ||
+                    cls.Equals("MultiContentsView", StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 try
@@ -189,15 +229,19 @@ public partial class WebGuardService
 
     private static List<AutomationElement> FindBrowserTabItems(AutomationElement root)
     {
-        // Locate Tab container(s) in browser chrome while skipping web page Document trees
+        // Locate the single top-most TabStrip container (Chrome uses Pane with AutomationId="view_21"/ClassName="TabStrip";
+        // Edge/Firefox use ControlType.Tab). Stop at 1 match so nested Tab containers are never double-counted.
         var tabContainers = FindChromeElementsSkippingDocument(
             root,
-            e => e.Current.ControlType == ControlType.Tab,
-            maxResults: 4,
-            maxNodesVisited: 450,
-            maxDepth: 10);
+            e => e.Current.ControlType == ControlType.Tab ||
+                 string.Equals(e.Current.AutomationId, "view_21", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(e.Current.ClassName, "TabStrip", StringComparison.OrdinalIgnoreCase),
+            maxResults: 1,
+            maxNodesVisited: 600,
+            maxDepth: 12);
 
         var tabs = new List<AutomationElement>();
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var container in tabContainers)
         {
             try
@@ -206,7 +250,15 @@ public partial class WebGuardService
                     TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
                 for (int i = 0; i < items.Count; i++)
-                    tabs.Add(items[i]);
+                {
+                    try
+                    {
+                        string id = string.Join(".", items[i].GetRuntimeId());
+                        if (string.IsNullOrEmpty(id) || seenIds.Add(id))
+                            tabs.Add(items[i]);
+                    }
+                    catch (ElementNotAvailableException) { }
+                }
             }
             catch { }
         }
@@ -214,13 +266,54 @@ public partial class WebGuardService
         if (tabs.Count > 0)
             return tabs;
 
-        // Fallback: find TabItem directly inside browser chrome (skipping Document)
+        // Fallback: find TabItem directly inside browser chrome (skipping Document & Bookmarks)
         return FindChromeElementsSkippingDocument(
             root,
             e => e.Current.ControlType == ControlType.TabItem,
             maxResults: 120,
-            maxNodesVisited: 600,
-            maxDepth: 12);
+            maxNodesVisited: 1200,
+            maxDepth: 14);
+    }
+
+    private static Reading SetUrlInReader(IntPtr hwnd, string targetUrl, string? expectedTab)
+    {
+        if (!Win32.IsStandardTopLevelWindow(hwnd) || !TryGetBrowserProcessName(hwnd, out var browser))
+            return new();
+        var root = AutomationElement.FromHandle(hwnd);
+        if (root == null) return new();
+
+        string? selectedId = null;
+        if (expectedTab != null)
+        {
+            foreach (var item in FindBrowserTabItems(root))
+            {
+                try
+                {
+                    if (item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var pat) &&
+                        pat is SelectionItemPattern sel && sel.Current.IsSelected)
+                    {
+                        selectedId = string.Join(".", item.GetRuntimeId());
+                        break;
+                    }
+                }
+                catch (ElementNotAvailableException) { }
+            }
+            if (selectedId != null && selectedId != expectedTab)
+                return new(false, Selected: selectedId);
+        }
+
+        var address = FindAddressBarElement(root, browser);
+        if (address == null ||
+            !address.TryGetCurrentPattern(ValuePattern.Pattern, out var valObj) ||
+            valObj is not ValuePattern vp ||
+            vp.Current.IsReadOnly)
+        {
+            return new(false, Selected: selectedId);
+        }
+
+        address.SetFocus();
+        vp.SetValue(targetUrl);
+        return new(true, vp.Current.Value ?? targetUrl, address.Current.HasKeyboardFocus, Selected: selectedId);
     }
 
     private static Reading InspectBrowser(IntPtr hwnd, string operation)

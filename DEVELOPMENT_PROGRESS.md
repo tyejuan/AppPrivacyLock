@@ -1,11 +1,21 @@
 # AppPrivacyLock 开发进度与交接文档（Codex 接手指南）
 
 > **最后更新**：2026-12-24  
-> **当前最新稳定版本**：`v1.2.21`  
+> **当前最新稳定版本**：`v1.2.22`  
 > **GitHub 仓库**：https://github.com/tyejuan/AppPrivacyLock （Public / MIT License）  
 > **本地项目根目录**：`d:\SynologyDrive\codex\Projects\文件夹加锁\AppPrivacyLock`
 
 ---
+
+## v1.2.22 Chrome/Edge 原子级 UIA 重定向引擎与网页模式精简
+
+- **彻底修复 Chrome 重定向（含直接拦截重定向与取消解锁后重定向）**：
+  - `BrowserReader` 新增 `seturl` 原子命令：先校验当前选中标签页身份防误操作，再直接调用地址栏 `SetFocus()` + `ValuePattern.SetValue(targetUrl)` 并由主线程发送 `Enter`，彻底绕过 `Ctrl+L` 快捷键冲突、中文输入法干扰、部分选中拼接与地址栏历史自动补全（不支持可写 `ValuePattern` 的浏览器仍无缝降级至 `Ctrl+L` / `Alt+D` + Unicode `SendInput`）；
+  - `FindChromeElementsSkippingDocument` 额外跳过 `BookmarkBarView`（`view_1025`）、`ExtensionsToolbarDesktop`、`SavedTabGroupBar`、`MultiContentsView`，`FindBrowserTabItems` 精确定位单个 `TabStrip` 并按 `RuntimeId` 去重，大幅缩短 Chrome UIA 读取耗时并避免多书签/多扩展耗尽遍历预算；
+  - 重定向确认阶段在约 750ms 未见跳转时自动静默重试一次，对抗页面加载期间抢焦点吞回车；
+  - 已通过本机真实 Chrome 回归测试（`Tests/Regression.csproj --chrome` 36/36 全绿，含直接重定向、取消验证重定向、首次加载拦截与关闭单标签）。
+- **网页守卫界面精简为两种核心管控模式**：
+  - [WebRuleWindow.xaml](Views/WebRuleWindow.xaml)、[OpenTabPickerWindow.xaml](Views/OpenTabPickerWindow.xaml) 与 [MainWindow.xaml](Views/MainWindow.xaml) 仅保留「网页隐私锁」与「直接拦截 / 重定向」，移除底层硬屏蔽与仅监控告警入口，并修复浅色模式下卡片标题文字对比度。
 
 ## v1.2.21 深度审计与核心稳定性修复
 

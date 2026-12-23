@@ -52,10 +52,9 @@ public partial class WebRuleWindow : Window
             HeaderTitleText.Text = "编辑网页守卫规则";
             NameBox.Text = existing.Name;
             PatternBox.Text = existing.Pattern;
-            PrivacyLockRadio.IsChecked = existing.Mode == WebRuleMode.PrivacyLock;
-            DirectInterceptRadio.IsChecked = existing.Mode == WebRuleMode.DirectIntercept;
-            HardBlockRadio.IsChecked = existing.Mode == WebRuleMode.HardBlock;
-            MonitorOnlyRadio.IsChecked = existing.Mode == WebRuleMode.MonitorAlertOnly;
+            bool mapToDirect = existing.Mode is WebRuleMode.DirectIntercept or WebRuleMode.HardBlock;
+            PrivacyLockRadio.IsChecked = !mapToDirect;
+            DirectInterceptRadio.IsChecked = mapToDirect;
             RedirectUrlBox.Text = string.IsNullOrWhiteSpace(existing.RedirectUrl) ? "about:blank" : existing.RedirectUrl;
             RelockOnTabLeaveCheckBox.IsChecked = existing.RelockOnTabLeave;
             SelectAction(existing.InterceptAction);
@@ -179,10 +178,9 @@ public partial class WebRuleWindow : Window
             return;
         }
 
-        WebRuleMode mode = WebRuleMode.PrivacyLock;
-        if (DirectInterceptRadio.IsChecked == true) mode = WebRuleMode.DirectIntercept;
-        else if (HardBlockRadio.IsChecked == true) mode = WebRuleMode.HardBlock;
-        else if (MonitorOnlyRadio.IsChecked == true) mode = WebRuleMode.MonitorAlertOnly;
+        WebRuleMode mode = DirectInterceptRadio.IsChecked == true
+            ? WebRuleMode.DirectIntercept
+            : WebRuleMode.PrivacyLock;
 
         string? actionTag = (InterceptActionCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
         WebInterceptAction action = actionTag switch

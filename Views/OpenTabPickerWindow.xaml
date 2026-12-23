@@ -69,7 +69,7 @@
                             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                             <Setter Property="Padding" Value="10,9"/>
                             <Setter Property="Background" Value="Transparent"/>
-                            <Setter Property="BorderBrush" Value="#1E2738"/>
+                            <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}"/>
                             <Setter Property="BorderThickness" Value="0,0,0,1"/>
                             <Setter Property="Template">
                                 <Setter.Value>
@@ -112,10 +112,10 @@
                                                Margin="0,2,0,0"/>
                                 </StackPanel>
 
-                                <Border Grid.Column="2" CornerRadius="7" Background="#172554" Padding="8,3" VerticalAlignment="Center">
+                                <Border Grid.Column="2" CornerRadius="7" Background="{DynamicResource AccentSoftBg}" Padding="8,3" VerticalAlignment="Center">
                                     <TextBlock Text="{Binding SuggestedPattern}"
                                                FontSize="11"
-                                               Foreground="#93C5FD"
+                                               Foreground="{DynamicResource AccentText}"
                                                MaxWidth="150"
                                                TextTrimming="CharacterEllipsis"/>
                                 </Border>
@@ -139,9 +139,7 @@
                 <TextBlock Grid.Column="0" Text="加入方式：" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <ComboBox x:Name="ModeCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}">
                     <ComboBoxItem Content="网页隐私锁（推荐）" Tag="privacy" IsSelected="True"/>
-                    <ComboBoxItem Content="直接拦截并关闭/重定向" Tag="direct"/>
-                    <ComboBoxItem Content="官方底层硬屏蔽" Tag="hard"/>
-                    <ComboBoxItem Content="仅监控告警（不拦截）" Tag="monitor"/>
+                    <ComboBoxItem Content="直接拦截 / 重定向" Tag="direct"/>
                 </ComboBox>
                 <TextBlock Grid.Column="3" Text="切走标签页立刻重锁" FontSize="12" Foreground="{DynamicResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <CheckBox x:Name="RelockOnLeaveCheckBox" Grid.Column="4" Style="{StaticResource ToggleSwitch}" IsChecked="True"/>
