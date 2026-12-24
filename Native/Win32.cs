@@ -657,4 +657,49 @@ internal static class Win32
 
         return true;
     }
+
+    // ---- Volume Mount Point & Storage Vault Native APIs ----
+    public const int SHCNE_DRIVEREMOVED = 0x00000080;
+    public const int SHCNE_DRIVEADD = 0x00000100;
+    public const int SHCNE_UPDATEDIR = 0x00001000;
+    public const int SHCNE_ASSOCCHANGED = 0x08000000;
+    public const uint SHCNF_IDLIST = 0x0000;
+    public const uint SHCNF_PATHW = 0x0005;
+    public const uint SHCNF_FLUSH = 0x1000;
+
+    public const uint WM_SETTINGCHANGE = 0x001A;
+    public const uint SMTO_ABORTIFHUNG = 0x0002;
+    public static readonly IntPtr HWND_BROADCAST = new(0xFFFF);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetVolumeNameForVolumeMountPointW(
+        string lpszVolumeMountPoint,
+        StringBuilder lpszVolumeName,
+        uint cchBufferLength);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool DeleteVolumeMountPointW(string lpszVolumeMountPoint);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetVolumeMountPointW(string lpszVolumeMountPoint, string lpszVolumeName);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern void SHChangeNotify(int wEventId, uint uFlags, string? dwItem1, IntPtr dwItem2);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessageTimeoutW(
+        IntPtr hWnd,
+        uint msg,
+        UIntPtr wParam,
+        string lParam,
+        uint fuFlags,
+        uint uTimeout,
+        out UIntPtr lpdwResult);
 }

@@ -230,6 +230,10 @@ public class ConfigService : IDisposable
             config.TitleLockRules.Any(t => t == null) ||
             string.IsNullOrEmpty(config.PasswordHash) != string.IsNullOrEmpty(config.PasswordSalt))
             return null;
+        config.HiddenFolders ??= new();
+        config.HiddenDrives ??= new();
+        config.HiddenFolders.RemoveAll(f => f == null);
+        config.HiddenDrives.RemoveAll(d => d == null);
         return config;
     }
 

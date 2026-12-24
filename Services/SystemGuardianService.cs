@@ -535,7 +535,67 @@ public static class SystemGuardianService
             }
         }
 
+        if (line.StartsWith("VAULT_", StringComparison.Ordinal))
+            return ProcessVaultCommand(line, callerSid);
+
         return "ERR|UNKNOWN_CMD";
+    }
+
+    private static string ProcessVaultCommand(string line, SecurityIdentifier? callerSid)
+    {
+        if (callerSid == null) return "ERR|IDENTITY_REQUIRED";
+
+        static string Fail(string message) =>
+            "ERR_B64|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(message));
+
+        try
+        {
+            string[] parts = line.Split('|');
+            switch (parts[0])
+            {
+                case "VAULT_HIDE_FOLDER" when parts.Length == 3:
+                {
+                    string path = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
+                    return StorageVaultService.HideFolderDirect(path, parts[2], out string err)
+                        ? "OK"
+                        : Fail(err);
+                }
+                case "VAULT_SHOW_FOLDER" when parts.Length == 3:
+                {
+                    string path = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
+                    return StorageVaultService.ShowFolderDirect(path, parts[2], out string restored, out string err)
+                        ? "OK|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(restored))
+                        : Fail(err);
+                }
+                case "VAULT_HIDE_DRIVE" when parts.Length == 3 && parts[1].Length == 1:
+                {
+                    string guid = Encoding.UTF8.GetString(Convert.FromBase64String(parts[2]));
+                    return StorageVaultService.HideDriveDirect(parts[1][0], guid, out string err)
+                        ? "OK"
+                        : Fail(err);
+                }
+                case "VAULT_SHOW_DRIVE" when parts.Length == 3 && parts[1].Length == 1:
+                {
+                    string guid = Encoding.UTF8.GetString(Convert.FromBase64String(parts[2]));
+                    return StorageVaultService.ShowDriveDirect(parts[1][0], guid, out string err)
+                        ? "OK"
+                        : Fail(err);
+                }
+                case "VAULT_SYNC_NODRIVES" when parts.Length == 2 && uint.TryParse(parts[1], out uint mask):
+                {
+                    return StorageVaultService.ApplyExplorerNoDrivesDirect(mask, out string err)
+                        ? "OK"
+                        : Fail(err);
+                }
+                default:
+                    return "ERR|INVALID_ARGS";
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.ReportCritical("守护服务存储隔离命令异常", ex);
+            return Fail($"存储操作异常：{ex.Message}");
+        }
     }
 
     private static void RefreshDesktopPolicies()

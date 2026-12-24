@@ -83,6 +83,16 @@
                         </StackPanel>
                     </RadioButton>
 
+                    <RadioButton x:Name="NavStorage"
+                                 GroupName="SidebarNav"
+                                 Style="{StaticResource NavTabStyle}"
+                                 Checked="NavTab_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="{StaticResource IconDrive}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.7" Width="16" Height="16" Stretch="Uniform" Margin="0,0,10,0"/>
+                            <TextBlock Text="文件与磁盘" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+
                     <RadioButton x:Name="NavSettings"
                                  GroupName="SidebarNav"
                                  Style="{StaticResource NavTabStyle}"
@@ -730,6 +740,274 @@
                 </ScrollViewer>
             </Grid>
 
+            <!-- PAGE 1.8: Deep Folder & Drive Hiding (B1 System Vault + Dual-Mode Drive Hide) -->
+            <ScrollViewer x:Name="StoragePage" Grid.Row="1" Visibility="Hidden" VerticalScrollBarVisibility="Auto" Padding="28,20,28,16">
+                <StackPanel>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="文件与磁盘" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                                <Border CornerRadius="10" Background="{DynamicResource BgSurfaceElevated}" Padding="9,3" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="StorageSummaryBadgeText" Text="0 文件夹 · 0 驱动器已隐藏" FontSize="11.5" Foreground="{DynamicResource TextSecondary}"/>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="深度隐身：即使系统开启「显示隐藏文件」与「显示受保护的系统文件」也完全不可见，支持老板键与锁屏自动重隐" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource PrimaryButton}" Click="AddHiddenFolderButton_Click" Margin="0,0,8,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="{StaticResource IconFolder}" Stroke="White" StrokeThickness="1.8" Width="13" Height="13" Stretch="Uniform" Margin="0,0,7,0"/>
+                                    <TextBlock Text="添加隐藏文件夹" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource SecondaryButton}" Click="RefreshDrivesButton_Click" Margin="0,0,8,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="{StaticResource IconRefresh}" Stroke="{DynamicResource TextPrimary}" StrokeThickness="1.7" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0"/>
+                                    <TextBlock Text="刷新磁盘" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource SecondaryButton}" Click="RehideAllStorageButton_Click">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Data="{StaticResource IconEyeOff}" Stroke="{DynamicResource TextPrimary}" StrokeThickness="1.7" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0"/>
+                                    <TextBlock Text="全部重新隐藏" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Security & Privilege Notice -->
+                    <Border Style="{StaticResource Card}" Padding="14,11" Margin="0,0,0,14">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Path Grid.Column="0" Data="{StaticResource IconShieldCheck}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <StackPanel Grid.Column="1">
+                                <TextBlock x:Name="StoragePrivilegeStatusText" Text="正在检测 SYSTEM 守护服务与权限状态..." FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                                <TextBlock Text="映射关系已接入本地 + 注册表 + ProgramData 三级加密备份；卸载程序前会自动提示恢复全部隐藏项，绝不丢数据。" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Section 1: Deep Hidden Folders (B1 Same-Volume SYSTEM Vault) -->
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,14">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="深度隐藏文件夹（同卷秒移 SYSTEM 隔离库）" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                                    <TextBlock Text="零拷贝 &lt;10ms 秒级切换，原位置在资源管理器与 CMD 中完全消失；需 NTFS 分区，系统目录已自动屏蔽防误锁" FontSize="11.5" Foreground="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock x:Name="HiddenFoldersEmptyText"
+                                       Text="尚未添加需要深度隐藏的文件夹。点击右上角「添加隐藏文件夹」选择任意本地 NTFS 目录即可秒级隐藏。"
+                                       FontSize="12" Foreground="{DynamicResource TextSecondary}"
+                                       Margin="0,4,0,4"/>
+
+                            <ItemsControl x:Name="HiddenFoldersItemsControl">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{DynamicResource BgSurfaceElevated}"
+                                                BorderBrush="{DynamicResource BorderSubtle}"
+                                                BorderThickness="1"
+                                                CornerRadius="10"
+                                                Padding="14,10"
+                                                Margin="0,0,0,8">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Path Data="{StaticResource IconFolder}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                        <TextBlock Text="{Binding DisplayName}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                                        <Border CornerRadius="6" Padding="7,2" Margin="9,0,0,0" VerticalAlignment="Center">
+                                                            <Border.Style>
+                                                                <Style TargetType="Border">
+                                                                    <Setter Property="Background" Value="{DynamicResource WarnBg}"/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsHidden}" Value="True">
+                                                                            <Setter Property="Background" Value="{DynamicResource AccentSoftBg}"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Border.Style>
+                                                            <TextBlock Text="{Binding StatusText}" FontSize="10.5" FontWeight="SemiBold">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource WarnFg}"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsHidden}" Value="True">
+                                                                                <Setter Property="Foreground" Value="{DynamicResource AccentText}"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding DetailSummaryText}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+                                                </StackPanel>
+
+                                                <CheckBox Grid.Column="1"
+                                                          Content="锁屏联动"
+                                                          IsChecked="{Binding AutoRehideOnLockOrBossKey, Mode=TwoWay}"
+                                                          Click="StorageAutoRehideCheck_Click"
+                                                          Foreground="{DynamicResource TextSecondary}"
+                                                          FontSize="11.5"
+                                                          VerticalAlignment="Center"
+                                                          ToolTip="按下老板键或 Win+L 锁屏时自动重新隐藏"
+                                                          Margin="0,0,12,0"/>
+
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Content="打开目录"
+                                                            Tag="{Binding}"
+                                                            Click="OpenRevealedFolderButton_Click"
+                                                            Padding="9,6"
+                                                            FontSize="11.5"
+                                                            Margin="0,0,6,0">
+                                                        <Button.Style>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsHidden}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Button.Style>
+                                                    </Button>
+                                                    <Button Content="{Binding ToggleActionText}"
+                                                            Tag="{Binding}"
+                                                            Click="ToggleHiddenFolderButton_Click"
+                                                            Style="{StaticResource PrimaryButton}"
+                                                            Padding="11,6"
+                                                            FontSize="11.5"
+                                                            Margin="0,0,6,0"/>
+                                                    <Button Style="{StaticResource DangerGhostButton}"
+                                                            Tag="{Binding}"
+                                                            Click="RemoveHiddenFolderButton_Click"
+                                                            ToolTip="移除托管（若处于隐藏状态将先验证并恢复显示）">
+                                                        <Path Data="{StaticResource IconTrash}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.7" StrokeStartLineCap="Round" Width="14" Height="14" Stretch="Uniform"/>
+                                                    </Button>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Section 2: Deep Hidden Drives (Dual Mode: UnmountVolume / ExplorerPolicy) -->
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="深度隐藏驱动器（盘符控制）" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                            <TextBlock Text="系统盘与本程序所在盘已自动排除。点击模式标签可在「彻底卸载盘符（推荐，全系统不可见）」与「视图隐藏（不中断盘内运行软件）」之间切换"
+                                       FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" Margin="0,2,0,10"/>
+
+                            <TextBlock x:Name="HiddenDrivesEmptyText"
+                                       Text="未检测到可隐藏的非系统本地磁盘（当前仅存在系统盘或受保护卷）。"
+                                       FontSize="12" Foreground="{DynamicResource TextSecondary}"
+                                       Margin="0,4,0,4"/>
+
+                            <ItemsControl x:Name="HiddenDrivesItemsControl">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{DynamicResource BgSurfaceElevated}"
+                                                BorderBrush="{DynamicResource BorderSubtle}"
+                                                BorderThickness="1"
+                                                CornerRadius="10"
+                                                Padding="14,10"
+                                                Margin="0,0,0,8">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Path Data="{StaticResource IconDrive}" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                        <TextBlock Text="{Binding DisplayTitle}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center"/>
+                                                        <Border CornerRadius="6" Padding="7,2" Margin="9,0,0,0" VerticalAlignment="Center">
+                                                            <Border.Style>
+                                                                <Style TargetType="Border">
+                                                                    <Setter Property="Background" Value="{DynamicResource SuccessBg}"/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsHidden}" Value="True">
+                                                                            <Setter Property="Background" Value="{DynamicResource AccentSoftBg}"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Border.Style>
+                                                            <TextBlock Text="{Binding StatusText}" FontSize="10.5" FontWeight="SemiBold">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource SuccessFg}"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsHidden}" Value="True">
+                                                                                <Setter Property="Foreground" Value="{DynamicResource AccentText}"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding DetailSummaryText}" FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+                                                </StackPanel>
+
+                                                <CheckBox Grid.Column="1"
+                                                          Content="锁屏联动"
+                                                          IsChecked="{Binding AutoRehideOnLockOrBossKey, Mode=TwoWay}"
+                                                          Click="StorageAutoRehideCheck_Click"
+                                                          Foreground="{DynamicResource TextSecondary}"
+                                                          FontSize="11.5"
+                                                          VerticalAlignment="Center"
+                                                          ToolTip="按下老板键或 Win+L 锁屏时自动重新隐藏已恢复的磁盘"
+                                                          Margin="0,0,10,0"/>
+
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Content="{Binding ModeBadgeText}"
+                                                            Tag="{Binding}"
+                                                            IsEnabled="{Binding CanChangeMode}"
+                                                            Click="SwitchDriveModeButton_Click"
+                                                            Style="{StaticResource SecondaryButton}"
+                                                            Padding="9,6"
+                                                            FontSize="11.5"
+                                                            ToolTip="点击切换：彻底卸载盘符 ↔ 资源管理器视图隐藏（仅当前可见时可切换）"
+                                                            Margin="0,0,8,0"/>
+                                                    <Button Content="{Binding ToggleActionText}"
+                                                            Tag="{Binding}"
+                                                            Click="ToggleHiddenDriveButton_Click"
+                                                            Style="{StaticResource PrimaryButton}"
+                                                            Padding="11,6"
+                                                            FontSize="11.5"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
             <!-- PAGE 2: Lock & Authentication Settings -->
             <ScrollViewer x:Name="SettingsPage" Grid.Row="1" Visibility="Hidden" VerticalScrollBarVisibility="Auto" Padding="28,20,28,16">
                 <StackPanel MaxWidth="680" HorizontalAlignment="Left">
@@ -1375,7 +1653,7 @@
                                Foreground="{DynamicResource TextSecondary}"
                                TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Column="1"
-                               Text="AppPrivacyLock v1.2.22"
+                               Text="AppPrivacyLock v1.3.0"
                                FontSize="11"
                                Foreground="{DynamicResource TextMuted}"
                                Margin="12,0,0,0"/>

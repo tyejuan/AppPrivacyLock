@@ -23,6 +23,7 @@ public partial class App : System.Windows.Application
     private AuditLogService? _auditLogService;
     private AppGuardService? _guardService;
     private WebGuardService? _webGuardService;
+    private StorageVaultService? _storageVaultService;
     private WatchdogService? _watchdogService;
     private MainWindow? _mainWindow;
     private bool _ownsSingleInstanceMutex;
@@ -279,6 +280,7 @@ public partial class App : System.Windows.Application
         var catalogService = new ProcessCatalogService();
         _guardService = new AppGuardService(_configService, helloService, _auditLogService, Dispatcher);
         _webGuardService = new WebGuardService(_configService, _guardService, _auditLogService, Dispatcher);
+        _storageVaultService = new StorageVaultService(_configService, _auditLogService, Dispatcher);
         _watchdogService = new WatchdogService();
 
         _mainWindow = new MainWindow(
@@ -287,6 +289,7 @@ public partial class App : System.Windows.Application
             catalogService,
             _guardService,
             _webGuardService,
+            _storageVaultService,
             _watchdogService,
             _auditLogService);
         MainWindow = _mainWindow;
@@ -329,6 +332,7 @@ public partial class App : System.Windows.Application
 
         _guardService.Start();
         _webGuardService.Start();
+        _storageVaultService.Start();
         Diagnostics.ReportCritical("桌面守卫已启动");
     }
 
@@ -381,6 +385,39 @@ public partial class App : System.Windows.Application
 
             if (!isUpgrade)
             {
+                // Safety Guardrail: before uninstalling, force-check and restore any hidden folders or drives
+                // so the user NEVER loses access to hidden data after uninstall!
+                int hiddenFolderCount = roConfig.Config.HiddenFolders.Count(f => f.IsHidden);
+                int hiddenDriveCount = roConfig.Config.HiddenDrives.Count(d => d.IsHidden);
+                if (hiddenFolderCount > 0 || hiddenDriveCount > 0)
+                {
+                    var answer = System.Windows.MessageBox.Show(
+                        $"检测到当前还有 {hiddenFolderCount} 个隐藏文件夹、{hiddenDriveCount} 个隐藏驱动器尚未恢复显示！\n\n" +
+                        "为防止卸载后找不到数据，卸载前将自动把它们全部恢复显示。\n是否立即全部恢复并继续卸载？",
+                        "卸载前数据保护确认",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning);
+                    if (answer != MessageBoxResult.Yes)
+                    {
+                        extAudit.Record(AuditLevel.Warn, "卸载中止", "存在未恢复的隐藏文件夹/驱动器，用户选择取消卸载");
+                        return 1;
+                    }
+
+                    if (!StorageVaultService.RestoreAllHiddenForUninstall(roConfig.Config, out var restoreFailures))
+                    {
+                        System.Windows.MessageBox.Show(
+                            "以下隐藏项目未能自动恢复，为保障数据安全已中止卸载，请先在主程序中手动恢复：\n\n• " +
+                            string.Join("\n• ", restoreFailures),
+                            "恢复失败 - 已中止卸载",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Error);
+                        extAudit.Record(AuditLevel.Alert, "卸载中止", "卸载前自动恢复隐藏文件夹/驱动器失败，已中止卸载");
+                        return 1;
+                    }
+
+                    extAudit.Record(AuditLevel.Info, "卸载恢复", $"卸载前已自动恢复全部 {hiddenFolderCount} 个文件夹与 {hiddenDriveCount} 个驱动器");
+                }
+
                 // Clear managed browser URLBlocklist/hosts policies and authorize --uninstall-service during uninstall
                 try { WebPolicyService.ClearDesktopManagedPolicies(); } catch { }
                 roConfig.CreateOneTimeServiceUninstallToken();
@@ -513,6 +550,7 @@ public partial class App : System.Windows.Application
                 ("释放维护事件", () => _authorizedUninstallEvent?.Dispose()),
                 ("释放唤醒令牌", () => _wakeUpCts?.Dispose()),
                 ("释放网页守卫", () => _webGuardService?.Dispose()),
+                ("释放文件与磁盘守卫", () => _storageVaultService?.Dispose()),
                 ("释放应用守卫", () => _guardService?.Dispose()),
                 ("释放看门狗", () => _watchdogService?.Dispose()),
                 ("恢复进程访问权限", () => ProcessProtectionService.DisableDaclProtection()),

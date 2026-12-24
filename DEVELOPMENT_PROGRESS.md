@@ -1,11 +1,26 @@
 # AppPrivacyLock 开发进度与交接文档（Codex 接手指南）
 
 > **最后更新**：2026-12-24  
-> **当前最新稳定版本**：`v1.2.22`  
+> **当前最新稳定版本**：`v1.3.0`  
 > **GitHub 仓库**：https://github.com/tyejuan/AppPrivacyLock （Public / MIT License）  
 > **本地项目根目录**：`d:\SynologyDrive\codex\Projects\文件夹加锁\AppPrivacyLock`
 
 ---
+
+## v1.3.0 文件夹与驱动器「深度隐藏 / 显示」功能
+
+- **深度隐藏文件夹（方案 B1 · 同卷秒移 SYSTEM 隔离库）**：
+  - 新增 [Services/StorageVaultService.cs](Services/StorageVaultService.cs)：同卷原子 `MoveFileExW`（<10ms 零拷贝）将目标 NTFS 文件夹移入 `<Vol>\$APVault\<v_GUID>`，容器 NTFS ACL 收紧为仅 `NT AUTHORITY\SYSTEM` 可访问（回退管理员模式时仅 SYSTEM + Administrators），无视资源管理器“显示隐藏文件 + 显示受保护的系统文件”，原位置在资源管理器、CMD `dir /a` 与 Everything 中 100% 不存在；
+  - 容器清空后自动移除空 `$APVault`；恢复显示若原路径出现同名新目录自动安全避让为 `原名_已恢复` 绝不覆盖。
+- **深度隐藏驱动器（双模式单盘切换）**：
+  - **模式 1（默认 · 彻底卸载盘符）**：记录卷永久 `Volume GUID` 写入三级加密配置，经 `DeleteVolumeMountPointW` / `SetVolumeMountPointW` 毫秒级隐藏与恢复，全系统含 CMD/显示系统文件彻底不可见；
+  - **模式 2（视图隐藏 · 保留后台运行）**：经 `HKLM\...\Policies\Explorer` 写入 `NoDrives` + `NoViewOnDrive` 26 位掩码，在资源管理器中完全隐身且不影响盘内已运行软件。
+- **SYSTEM 守护服务免 UAC IPC 与五大安全护栏**：
+  - [GuardianIpc.cs](Services/GuardianIpc.cs) 与 [SystemGuardianService.cs](Services/SystemGuardianService.cs) 新增 `VAULT_HIDE_FOLDER` / `VAULT_SHOW_FOLDER` / `VAULT_HIDE_DRIVE` / `VAULT_SHOW_DRIVE` / `VAULT_SYNC_NODRIVES` 五条鉴权管道命令，并在桌面 Session 1 同步 `SHChangeNotify` 即时刷新资源管理器；
+  - 硬屏蔽系统盘（`C:\`）、`Windows`/`Program Files`/`ProgramData`/用户主目录/程序目录/含 `pagefile.sys` 卷；卸载前 `--verify-uninstall` 强制检测并一键恢复全部隐藏文件夹与驱动器，杜绝数据失踪；
+  - 接入 **一键老板键** 与 **Win+L 系统锁屏** 自动重隐联动（占用时安全跳过并记审计日志）。
+- **主界面新页签「文件与磁盘」与回归测试**：
+  - [MainWindow.xaml](Views/MainWindow.xaml) 新增第 6 页签（`Hidden`/`Visible` 零闪烁切换）；[Tests/Program.cs](Tests/Program.cs) 扩充至 **42 / 42 全绿**（新增隔离库防穿越、卷 GUID、系统路径禁区、NoDrives 位掩码与冲突避让 6 项测试 + 真实 WPF 测试）。
 
 ## v1.2.22 Chrome/Edge 原子级 UIA 重定向引擎与网页模式精简
 

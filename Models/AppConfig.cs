@@ -146,6 +146,8 @@ public class AppConfig
     public List<ProtectedAppItem> ProtectedApps { get; set; } = new();
     public List<WebGuardRule> WebRules { get; set; } = new();
     public List<TitleLockRule> TitleLockRules { get; set; } = new();
+    public List<HiddenFolderItem> HiddenFolders { get; set; } = new();
+    public List<HiddenDriveItem> HiddenDrives { get; set; } = new();
 }
 
 public enum WebRuleMode
@@ -644,6 +646,242 @@ public class ProtectedAppItem : INotifyPropertyChanged
         !string.IsNullOrWhiteSpace(ExecutablePath)
             ? ExecutablePath.Trim().ToLowerInvariant()
             : ProcessName.Trim().ToLowerInvariant();
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    }
+}
+
+public enum DriveHideMode
+{
+    /// <summary>
+    /// 彻底卸载盘符（DeleteVolumeMountPointW）：全系统（资源管理器开显示系统文件、CMD、Everything）彻底不可见，毫秒级恢复。
+    /// </summary>
+    UnmountVolume = 0,
+
+    /// <summary>
+    /// 资源管理器视图隐藏（NoDrives + NoViewOnDrive）：资源管理器不可见，且不影响盘内已运行的后台程序。
+    /// </summary>
+    ExplorerPolicy = 1
+}
+
+public class HiddenFolderItem : INotifyPropertyChanged
+{
+    private bool _isHidden;
+    private bool _autoRehideOnLockOrBossKey = true;
+    private int _autoRehideMinutes;
+
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string DisplayName { get; set; } = string.Empty;
+    public string OriginalPath { get; set; } = string.Empty;
+    public string VolumeRoot { get; set; } = string.Empty;
+    public string VaultEntryName { get; set; } = "v_" + Guid.NewGuid().ToString("N");
+
+    public bool IsHidden
+    {
+        get => _isHidden;
+        set
+        {
+            if (_isHidden != value)
+            {
+                _isHidden = value;
+                NotifyStateChanged();
+            }
+        }
+    }
+
+    public bool AutoRehideOnLockOrBossKey
+    {
+        get => _autoRehideOnLockOrBossKey;
+        set
+        {
+            if (_autoRehideOnLockOrBossKey != value)
+            {
+                _autoRehideOnLockOrBossKey = value;
+                NotifyStateChanged();
+            }
+        }
+    }
+
+    public int AutoRehideMinutes
+    {
+        get => _autoRehideMinutes;
+        set
+        {
+            if (_autoRehideMinutes != value)
+            {
+                _autoRehideMinutes = value;
+                NotifyStateChanged();
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public long RevealedAtTicks { get; set; }
+
+    [JsonIgnore]
+    public string StatusText => IsHidden ? "已深度隐藏" : "临时显示中";
+
+    [JsonIgnore]
+    public string ToggleActionText => IsHidden ? "验证并显示" : "立即隐藏";
+
+    [JsonIgnore]
+    public string DetailSummaryText
+    {
+        get
+        {
+            var parts = new List<string> { OriginalPath };
+            if (AutoRehideOnLockOrBossKey) parts.Add("锁屏/老板键自动重隐");
+            if (AutoRehideMinutes > 0) parts.Add($"{AutoRehideMinutes} 分钟后自动重隐");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public void NotifyStateChanged()
+    {
+        OnPropertyChanged(nameof(IsHidden));
+        OnPropertyChanged(nameof(AutoRehideOnLockOrBossKey));
+        OnPropertyChanged(nameof(AutoRehideMinutes));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(ToggleActionText));
+        OnPropertyChanged(nameof(DetailSummaryText));
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    }
+}
+
+public class HiddenDriveItem : INotifyPropertyChanged
+{
+    private bool _isHidden;
+    private DriveHideMode _hideMode = DriveHideMode.UnmountVolume;
+    private bool _autoRehideOnLockOrBossKey = true;
+    private int _autoRehideMinutes;
+
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string DriveLetter { get; set; } = string.Empty;
+    public string VolumeGuidPath { get; set; } = string.Empty;
+    public string VolumeLabel { get; set; } = string.Empty;
+    public string TotalSizeText { get; set; } = string.Empty;
+    public string FileSystem { get; set; } = string.Empty;
+
+    public DriveHideMode HideMode
+    {
+        get => _hideMode;
+        set
+        {
+            if (_hideMode != value)
+            {
+                _hideMode = value;
+                NotifyStateChanged();
+            }
+        }
+    }
+
+    public bool IsHidden
+    {
+        get => _isHidden;
+        set
+        {
+            if (_isHidden != value)
+            {
+                _isHidden = value;
+                NotifyStateChanged();
+            }
+        }
+    }
+
+    public bool AutoRehideOnLockOrBossKey
+    {
+        get => _autoRehideOnLockOrBossKey;
+        set
+        {
+            if (_autoRehideOnLockOrBossKey != value)
+            {
+                _autoRehideOnLockOrBossKey = value;
+                NotifyStateChanged();
+            }
+        }
+    }
+
+    public int AutoRehideMinutes
+    {
+        get => _autoRehideMinutes;
+        set
+        {
+            if (_autoRehideMinutes != value)
+            {
+                _autoRehideMinutes = value;
+                NotifyStateChanged();
+            }
+        }
+    }
+
+    [JsonIgnore]
+    public long RevealedAtTicks { get; set; }
+
+    [JsonIgnore]
+    public bool CanChangeMode => !IsHidden;
+
+    [JsonIgnore]
+    public string DisplayTitle
+    {
+        get
+        {
+            string label = string.IsNullOrWhiteSpace(VolumeLabel) ? "本地磁盘" : VolumeLabel;
+            return $"{DriveLetter}:\\  {label}";
+        }
+    }
+
+    [JsonIgnore]
+    public string ModeBadgeText => HideMode == DriveHideMode.UnmountVolume
+        ? "彻底卸载盘符"
+        : "视图隐藏(保留后台)";
+
+    [JsonIgnore]
+    public string StatusText => IsHidden
+        ? (HideMode == DriveHideMode.UnmountVolume ? "已卸载隐藏" : "已视图隐藏")
+        : "当前可见";
+
+    [JsonIgnore]
+    public string ToggleActionText => IsHidden ? "验证并恢复" : "立即隐藏";
+
+    [JsonIgnore]
+    public string DetailSummaryText
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(TotalSizeText)) parts.Add(TotalSizeText);
+            if (!string.IsNullOrWhiteSpace(FileSystem)) parts.Add(FileSystem);
+            parts.Add(HideMode == DriveHideMode.UnmountVolume
+                ? "全系统彻底不可见（含 CMD / 显示系统文件）"
+                : "资源管理器彻底隐藏（盘内软件照常运行）");
+            if (AutoRehideOnLockOrBossKey) parts.Add("锁屏/老板键联动");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public void NotifyStateChanged()
+    {
+        OnPropertyChanged(nameof(IsHidden));
+        OnPropertyChanged(nameof(HideMode));
+        OnPropertyChanged(nameof(CanChangeMode));
+        OnPropertyChanged(nameof(AutoRehideOnLockOrBossKey));
+        OnPropertyChanged(nameof(AutoRehideMinutes));
+        OnPropertyChanged(nameof(DisplayTitle));
+        OnPropertyChanged(nameof(ModeBadgeText));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(ToggleActionText));
+        OnPropertyChanged(nameof(DetailSummaryText));
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 

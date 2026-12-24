@@ -133,6 +133,37 @@ AppPrivacyLock.App.RunExitCleanup(
     ("回归测试后续退出步骤", () => continuedCleanup = true));
 Check(continuedCleanup, "shutdown continues after an independent cleanup failure");
 
+// StorageVaultService guardrails, bitmask, validation, and collision avoidance
+Check(StorageVaultService.IsValidVaultEntryName("v_0123456789abcdef0123456789abcdef") &&
+      !StorageVaultService.IsValidVaultEntryName(@"..\evil") &&
+      !StorageVaultService.IsValidVaultEntryName("v_short") &&
+      !StorageVaultService.IsValidVaultEntryName(""), "vault entry names block traversal");
+Check(StorageVaultService.IsValidVolumeGuidPath(@"\\?\Volume{12345678-1234-1234-1234-1234567890ab}\") &&
+      !StorageVaultService.IsValidVolumeGuidPath(@"C:\") &&
+      !StorageVaultService.IsValidVolumeGuidPath(@"\\?\Volume{bad}\"), "volume GUID validation is strict");
+Check(StorageVaultService.IsUnsafeFolderPath(@"C:\", out _) &&
+      StorageVaultService.IsUnsafeFolderPath(@"D:\", out _) &&
+      StorageVaultService.IsUnsafeFolderPath(Environment.GetFolderPath(Environment.SpecialFolder.Windows), out _) &&
+      StorageVaultService.IsUnsafeFolderPath(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), out _) &&
+      StorageVaultService.IsUnsafeFolderPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), out _) &&
+      StorageVaultService.IsUnsafeFolderPath(@"D:\$APVault", out _) &&
+      StorageVaultService.IsUnsafeFolderPath(@"\\server\share\dir", out _) &&
+      !StorageVaultService.IsUnsafeFolderPath(@"D:\Work\PrivateDocs", out _) &&
+      !StorageVaultService.IsUnsafeFolderPath(
+          Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PrivateDocs"), out _),
+    "unsafe folder guardrails protect OS/profile roots while allowing user subfolders");
+Check(StorageVaultService.IsUnsafeDrive('C', out _), "system drive C is protected from hiding");
+Check(StorageVaultService.ComputeNoDrivesMask([
+          new HiddenDriveItem { DriveLetter = "D", HideMode = DriveHideMode.ExplorerPolicy, IsHidden = true },
+          new HiddenDriveItem { DriveLetter = "E", HideMode = DriveHideMode.ExplorerPolicy, IsHidden = true },
+          new HiddenDriveItem { DriveLetter = "F", HideMode = DriveHideMode.UnmountVolume, IsHidden = true },
+          new HiddenDriveItem { DriveLetter = "G", HideMode = DriveHideMode.ExplorerPolicy, IsHidden = false }
+      ]) == ((1u << 3) | (1u << 4)), "Explorer NoDrives bitmask includes only hidden policy drives");
+Check(StorageVaultService.ResolveNonCollidingRestorePath(@"D:\Secret", _ => false) == @"D:\Secret" &&
+      StorageVaultService.ResolveNonCollidingRestorePath(@"D:\Secret", p => p == @"D:\Secret") == @"D:\Secret_已恢复" &&
+      StorageVaultService.ResolveNonCollidingRestorePath(@"D:\Secret", p => p is @"D:\Secret" or @"D:\Secret_已恢复") == @"D:\Secret_已恢复_2",
+    "restore path avoids overwriting existing folders");
+
 if (args.Contains("--chrome"))
 {
     ChromeRegression.Run();

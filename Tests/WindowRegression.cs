@@ -179,10 +179,11 @@ internal static class WindowRegression
             var hello = new WindowsHelloService();
             using var guard = new AppGuardService(config, hello, audit, Dispatcher.CurrentDispatcher);
             using var webGuard = new WebGuardService(config, guard, audit, Dispatcher.CurrentDispatcher);
+            using var storageVault = new StorageVaultService(config, audit, Dispatcher.CurrentDispatcher);
             config.Config.ProtectionEnabled = false;
             config.Config.MinimizeToTrayOnClose = false;
             config.Config.ProtectTaskManager = false;
-            var main = new MainWindow(config, hello, new ProcessCatalogService(), guard, webGuard, watchdog, audit);
+            var main = new MainWindow(config, hello, new ProcessCatalogService(), guard, webGuard, storageVault, watchdog, audit);
             try
             {
                 main.ApplyTemplate();

@@ -46,12 +46,15 @@ public partial class MainWindow : Window
     private readonly ProcessCatalogService _catalogService;
     private readonly AppGuardService _guardService;
     private readonly WebGuardService _webGuardService;
+    private readonly StorageVaultService _storageVaultService;
     private readonly WatchdogService _watchdogService;
     private readonly AuditLogService _auditLogService;
 
     private readonly ObservableCollection<ProtectedAppItem> _appsCollection;
     private readonly ObservableCollection<WebGuardRule> _webRulesCollection;
     private readonly ObservableCollection<TitleLockRule> _titleRulesCollection;
+    private readonly ObservableCollection<HiddenFolderItem> _hiddenFoldersCollection;
+    private readonly ObservableCollection<HiddenDriveItem> _hiddenDrivesCollection = new();
     private readonly ObservableCollection<AuditLogEntry> _auditCollection = new();
     private Forms.NotifyIcon? _trayIcon;
     private Icon? _trayActiveIcon;
@@ -70,6 +73,7 @@ public partial class MainWindow : Window
         ProcessCatalogService catalogService,
         AppGuardService guardService,
         WebGuardService webGuardService,
+        StorageVaultService storageVaultService,
         WatchdogService watchdogService,
         AuditLogService auditLogService)
     {
@@ -80,15 +84,19 @@ public partial class MainWindow : Window
         _catalogService = catalogService;
         _guardService = guardService;
         _webGuardService = webGuardService;
+        _storageVaultService = storageVaultService;
         _watchdogService = watchdogService;
         _auditLogService = auditLogService;
 
         _appsCollection = new ObservableCollection<ProtectedAppItem>(_configService.Config.ProtectedApps);
         _webRulesCollection = new ObservableCollection<WebGuardRule>(_configService.Config.WebRules);
         _titleRulesCollection = new ObservableCollection<TitleLockRule>(_configService.Config.TitleLockRules);
+        _hiddenFoldersCollection = new ObservableCollection<HiddenFolderItem>(_configService.Config.HiddenFolders);
         ProtectedAppsItemsControl.ItemsSource = _appsCollection;
         WebRulesItemsControl.ItemsSource = _webRulesCollection;
         TitleLockRulesItemsControl.ItemsSource = _titleRulesCollection;
+        HiddenFoldersItemsControl.ItemsSource = _hiddenFoldersCollection;
+        HiddenDrivesItemsControl.ItemsSource = _hiddenDrivesCollection;
         AuditLogListView.ItemsSource = _auditCollection;
 
         InitializeScheduleCombos();
@@ -98,10 +106,13 @@ public partial class MainWindow : Window
         _guardService.SessionLocked += () => Dispatcher.BeginInvoke(() =>
         {
             _webGuardService.LockAllWebRules("系统锁屏：已重新锁定全部网页隐私规则");
+            _ = _storageVaultService.RehideTemporarilyRevealedAsync("系统锁屏 (Win+L)");
             AutoHideMainWindowIfProtected();
         });
         _webGuardService.StatusLogged += msg => Dispatcher.BeginInvoke(() => LogStatusText.Text = msg);
         _webGuardService.RulesStateChanged += () => Dispatcher.BeginInvoke(RefreshWebAndScheduleUI);
+        _storageVaultService.StatusLogged += msg => Dispatcher.BeginInvoke(() => LogStatusText.Text = msg);
+        _storageVaultService.StorageStateChanged += () => Dispatcher.BeginInvoke(RefreshStorageUI);
         _watchdogService.StatusLogged += msg => Dispatcher.BeginInvoke(() =>
         {
             LogStatusText.Text = msg;
@@ -170,6 +181,7 @@ public partial class MainWindow : Window
 
         await SyncAutoStartPathAsync();
         await RefreshSystemServiceStatusAsync();
+        RefreshStorageUI();
 
         if (_configService.WasRecoveredFromSystemServiceBackup)
         {
@@ -410,15 +422,19 @@ public partial class MainWindow : Window
 
     private void NavTab_Checked(object sender, RoutedEventArgs e)
     {
-        if (AppsPage == null || WebPage == null || SettingsPage == null || SecurityPage == null || AuditPage == null)
+        if (AppsPage == null || WebPage == null || StoragePage == null || SettingsPage == null || SecurityPage == null || AuditPage == null)
             return;
 
-        // Toggle Hidden <-> Visible (instead of Collapsed) so all 5 pages stay measured/arranged with 0ms reflow & 0 flicker
+        // Toggle Hidden <-> Visible (instead of Collapsed) so all pages stay measured/arranged with 0ms reflow & 0 flicker
         AppsPage.Visibility = NavApps.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
         WebPage.Visibility = NavWeb.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
+        StoragePage.Visibility = NavStorage.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
         SettingsPage.Visibility = NavSettings.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
         SecurityPage.Visibility = NavSecurity.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
         AuditPage.Visibility = NavAudit.IsChecked == true ? Visibility.Visible : Visibility.Hidden;
+
+        if (NavStorage.IsChecked == true)
+            RefreshStorageUI();
     }
 
     private void UpdatePrivilegeUI()
@@ -917,6 +933,7 @@ public partial class MainWindow : Window
     {
         _guardService.LockAllApps(reason);
         _webGuardService.LockAllWebRules();
+        _ = _storageVaultService.RehideTemporarilyRevealedAsync("一键老板键");
 
         if (_configService.Config.BossKeyMinimizeOtherWindows)
         {
@@ -2242,6 +2259,289 @@ public partial class MainWindow : Window
         {
             CheckUpdateButton.IsEnabled = true;
             CheckUpdateButtonLabel.Text = "检查 GitHub 新版本";
+        }
+    }
+
+    // ==================== Deep Folder & Drive Hiding (Storage Vault) ====================
+
+    private void RefreshStorageUI()
+    {
+        if (StorageSummaryBadgeText == null || HiddenFoldersEmptyText == null || HiddenDrivesEmptyText == null)
+            return;
+
+        bool canOperate = _storageVaultService.CanOperatePrivilegedVault(out string privHint);
+        StoragePrivilegeStatusText.Text = privHint;
+        StoragePrivilegeStatusText.SetResourceReference(
+            TextBlock.ForegroundProperty,
+            canOperate ? "SuccessFg" : "WarnFg");
+
+        var drives = _storageVaultService.DiscoverAndMergeLocalDrives();
+        _hiddenDrivesCollection.Clear();
+        foreach (var d in drives)
+            _hiddenDrivesCollection.Add(d);
+
+        HiddenFoldersEmptyText.Visibility = _hiddenFoldersCollection.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        HiddenDrivesEmptyText.Visibility = _hiddenDrivesCollection.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        int hiddenFolders = _hiddenFoldersCollection.Count(f => f.IsHidden);
+        int hiddenDrives = _hiddenDrivesCollection.Count(d => d.IsHidden);
+        StorageSummaryBadgeText.Text = $"{hiddenFolders} 文件夹 · {hiddenDrives} 驱动器已隐藏";
+    }
+
+    private async void AddHiddenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_storageVaultService.CanOperatePrivilegedVault(out string hint))
+        {
+            System.Windows.MessageBox.Show(this, hint, "权限提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        using var dialog = new Forms.FolderBrowserDialog
+        {
+            Description = "选择要深度隐藏的本地 NTFS 文件夹（隐藏后即使开启显示受保护的系统文件也完全不可见）",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = false
+        };
+        if (dialog.ShowDialog() != Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+            return;
+
+        string selectedPath = Path.GetFullPath(dialog.SelectedPath).TrimEnd('\\');
+        if (StorageVaultService.IsUnsafeFolderPath(selectedPath, out string unsafeReason))
+        {
+            System.Windows.MessageBox.Show(this, unsafeReason, "安全防呆提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (_configService.Config.HiddenFolders.Any(f =>
+                string.Equals(f.OriginalPath.TrimEnd('\\'), selectedPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            System.Windows.MessageBox.Show(this, "该文件夹已在隐藏列表中。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var item = new HiddenFolderItem
+        {
+            DisplayName = Path.GetFileName(selectedPath),
+            OriginalPath = selectedPath,
+            VolumeRoot = Path.GetPathRoot(selectedPath) ?? string.Empty,
+            IsHidden = false,
+            AutoRehideOnLockOrBossKey = true
+        };
+
+        _configService.Config.HiddenFolders.Add(item);
+        _hiddenFoldersCollection.Add(item);
+        _configService.Save();
+
+        var (ok, msg) = await _storageVaultService.HideFolderAsync(item);
+        if (!ok)
+        {
+            _configService.Config.HiddenFolders.Remove(item);
+            _hiddenFoldersCollection.Remove(item);
+            _configService.Save();
+            System.Windows.MessageBox.Show(this, msg, "隐藏文件夹失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        RefreshStorageUI();
+    }
+
+    private async void ToggleHiddenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: HiddenFolderItem item } btn)
+            return;
+
+        btn.IsEnabled = false;
+        try
+        {
+            if (item.IsHidden)
+            {
+                if (!await PromptIdentityVerificationAsync($"显示文件夹「{item.DisplayName}」", $"恢复显示深度隐藏的文件夹「{item.DisplayName}」需要验证身份"))
+                    return;
+
+                var (ok, msg, restoredPath) = await _storageVaultService.ShowFolderAsync(item);
+                if (!ok)
+                {
+                    System.Windows.MessageBox.Show(this, msg, "恢复显示失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+                else
+                {
+                    LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+                    if (!string.Equals(restoredPath, item.OriginalPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        System.Windows.MessageBox.Show(this, msg, "安全避让提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                    }
+                }
+            }
+            else
+            {
+                var (ok, msg) = await _storageVaultService.HideFolderAsync(item);
+                if (!ok)
+                {
+                    System.Windows.MessageBox.Show(this, msg, "隐藏文件夹失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }
+        }
+        finally
+        {
+            btn.IsEnabled = true;
+            RefreshStorageUI();
+        }
+    }
+
+    private void OpenRevealedFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: HiddenFolderItem item } || item.IsHidden)
+            return;
+        if (!Directory.Exists(item.OriginalPath))
+        {
+            System.Windows.MessageBox.Show(this, $"目录不存在：{item.OriginalPath}", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{item.OriginalPath}\"") { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private async void RemoveHiddenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: HiddenFolderItem item })
+            return;
+
+        if (!await PromptIdentityVerificationAsync($"移除隐藏文件夹「{item.DisplayName}」", $"取消对「{item.DisplayName}」的隐藏托管需要验证身份"))
+            return;
+
+        if (item.IsHidden)
+        {
+            var (ok, msg, _) = await _storageVaultService.ShowFolderAsync(item);
+            if (!ok)
+            {
+                System.Windows.MessageBox.Show(this, $"无法先恢复该文件夹，已中止移除：{msg}", "移除中止", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+        }
+
+        _configService.Config.HiddenFolders.Remove(item);
+        _hiddenFoldersCollection.Remove(item);
+        _configService.Save();
+        _auditLogService.Record(AuditLevel.Info, "文件隐身", $"已移除隐藏文件夹托管：{item.DisplayName}");
+        RefreshStorageUI();
+    }
+
+    private void RefreshDrivesButton_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshStorageUI();
+        LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 已刷新本机本地驱动器列表";
+    }
+
+    private async void RehideAllStorageButton_Click(object sender, RoutedEventArgs e)
+    {
+        var (hidden, skipped) = await _storageVaultService.RehideTemporarilyRevealedAsync("手动一键重隐");
+        RefreshStorageUI();
+        if (skipped > 0)
+        {
+            System.Windows.MessageBox.Show(
+                this,
+                $"已重新隐藏 {hidden} 项；有 {skipped} 项因文件/程序正被占用而安全跳过，请关闭占用后重试。",
+                "重新隐藏完成",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        else if (hidden == 0)
+        {
+            LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] 当前没有处于临时显示状态且开启联动的文件/驱动器";
+        }
+    }
+
+    private void SwitchDriveModeButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: HiddenDriveItem item } || item.IsHidden)
+            return;
+
+        item.HideMode = item.HideMode == DriveHideMode.UnmountVolume
+            ? DriveHideMode.ExplorerPolicy
+            : DriveHideMode.UnmountVolume;
+
+        EnsureDriveTrackedInConfig(item);
+        _configService.Save();
+    }
+
+    private async void ToggleHiddenDriveButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button { Tag: HiddenDriveItem item } btn)
+            return;
+
+        if (!_storageVaultService.CanOperatePrivilegedVault(out string hint))
+        {
+            System.Windows.MessageBox.Show(this, hint, "权限提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        btn.IsEnabled = false;
+        try
+        {
+            EnsureDriveTrackedInConfig(item);
+
+            if (item.IsHidden)
+            {
+                if (!await PromptIdentityVerificationAsync($"恢复驱动器 {item.DriveLetter}:\\", $"恢复显示已隐藏的驱动器 {item.DriveLetter}:\\ 需要验证身份"))
+                    return;
+
+                var (ok, msg) = await _storageVaultService.ShowDriveAsync(item);
+                if (!ok)
+                {
+                    System.Windows.MessageBox.Show(this, msg, "恢复驱动器失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+                else
+                {
+                    LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+                }
+            }
+            else
+            {
+                if (item.HideMode == DriveHideMode.UnmountVolume)
+                {
+                    var confirm = System.Windows.MessageBox.Show(
+                        this,
+                        $"即将彻底卸载盘符 {item.DriveLetter}:\\（{item.VolumeLabel}）以实现全系统深度隐身。\n\n" +
+                        "• 隐藏期间，该盘内文件与程序将暂时不可访问（不动任何数据）；\n" +
+                        "• 验证 Windows Hello / 密码后可 0.05 秒瞬间恢复原盘符。\n\n" +
+                        "如希望盘内软件继续运行，请先点「彻底卸载盘符」切换为「视图隐藏(保留后台)」。\n是否立即隐藏？",
+                        $"深度隐藏驱动器 {item.DriveLetter}:\\",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question);
+                    if (confirm != MessageBoxResult.Yes) return;
+                }
+
+                var (ok, msg) = await _storageVaultService.HideDriveAsync(item);
+                if (!ok)
+                {
+                    System.Windows.MessageBox.Show(this, msg, "隐藏驱动器失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+                else
+                {
+                    LogStatusText.Text = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+                }
+            }
+        }
+        finally
+        {
+            btn.IsEnabled = true;
+            RefreshStorageUI();
+        }
+    }
+
+    private void StorageAutoRehideCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.CheckBox { DataContext: HiddenDriveItem drive })
+            EnsureDriveTrackedInConfig(drive);
+        _configService.Save();
+    }
+
+    private void EnsureDriveTrackedInConfig(HiddenDriveItem item)
+    {
+        if (!_configService.Config.HiddenDrives.Contains(item))
+        {
+            _configService.Config.HiddenDrives.Add(item);
         }
     }
 }

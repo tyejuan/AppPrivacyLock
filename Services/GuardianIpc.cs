@@ -86,6 +86,71 @@ public static class GuardianIpc
         return reply == "OK";
     }
 
+    public static (bool Ok, string Error) VaultHideFolder(string originalPath, string vaultEntryName)
+    {
+        string pathB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(originalPath));
+        string? reply = SendCommand($"VAULT_HIDE_FOLDER|{pathB64}|{vaultEntryName}", timeoutMs: 2500);
+        return ParseSimpleVaultReply(reply, "无法与 SYSTEM 守护服务通信以隐藏文件夹。");
+    }
+
+    public static (bool Ok, string RestoredPath, string Error) VaultShowFolder(string originalPath, string vaultEntryName)
+    {
+        string pathB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(originalPath));
+        string? reply = SendCommand($"VAULT_SHOW_FOLDER|{pathB64}|{vaultEntryName}", timeoutMs: 2500);
+        if (reply == null)
+            return (false, originalPath, "无法与 SYSTEM 守护服务通信以恢复文件夹。");
+        if (reply.StartsWith("OK|", StringComparison.Ordinal))
+        {
+            string restored = DecodeBase64OrFallback(reply["OK|".Length..], originalPath);
+            return (true, restored, string.Empty);
+        }
+        if (reply == "OK")
+            return (true, originalPath, string.Empty);
+        return (false, originalPath, ExtractVaultError(reply, "恢复文件夹失败。"));
+    }
+
+    public static (bool Ok, string Error) VaultHideDrive(char letter, string volumeGuid)
+    {
+        string guidB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(volumeGuid));
+        string? reply = SendCommand($"VAULT_HIDE_DRIVE|{char.ToUpperInvariant(letter)}|{guidB64}", timeoutMs: 2500);
+        return ParseSimpleVaultReply(reply, "无法与 SYSTEM 守护服务通信以隐藏驱动器。");
+    }
+
+    public static (bool Ok, string Error) VaultShowDrive(char letter, string volumeGuid)
+    {
+        string guidB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(volumeGuid));
+        string? reply = SendCommand($"VAULT_SHOW_DRIVE|{char.ToUpperInvariant(letter)}|{guidB64}", timeoutMs: 2500);
+        return ParseSimpleVaultReply(reply, "无法与 SYSTEM 守护服务通信以恢复驱动器。");
+    }
+
+    public static (bool Ok, string Error) VaultSyncNoDrives(uint bitmask)
+    {
+        string? reply = SendCommand($"VAULT_SYNC_NODRIVES|{bitmask}", timeoutMs: 2500);
+        return ParseSimpleVaultReply(reply, "无法与 SYSTEM 守护服务通信以同步驱动器视图策略。");
+    }
+
+    private static (bool Ok, string Error) ParseSimpleVaultReply(string? reply, string nullFallback)
+    {
+        if (reply == null) return (false, nullFallback);
+        if (reply == "OK") return (true, string.Empty);
+        return (false, ExtractVaultError(reply, "守护服务操作失败。"));
+    }
+
+    private static string ExtractVaultError(string reply, string fallback)
+    {
+        if (reply.StartsWith("ERR_B64|", StringComparison.Ordinal))
+            return DecodeBase64OrFallback(reply["ERR_B64|".Length..], fallback);
+        if (reply.StartsWith("ERR|", StringComparison.Ordinal))
+            return reply["ERR|".Length..];
+        return fallback;
+    }
+
+    private static string DecodeBase64OrFallback(string b64, string fallback)
+    {
+        try { return Encoding.UTF8.GetString(Convert.FromBase64String(b64)); }
+        catch { return fallback; }
+    }
+
     private static string? SendCommand(string command, int timeoutMs)
         => SendCommandAsync(command, timeoutMs).GetAwaiter().GetResult();
 
